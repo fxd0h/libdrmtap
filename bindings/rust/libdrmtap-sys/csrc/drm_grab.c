@@ -172,10 +172,74 @@ static uint32_t connector_crtc_atomic(int drm_fd, uint32_t connector_id) {
     return crtc;
 }
 
+/* Read CRTC GAMMA_LUT blob when the connector advertises PQ HDR: compositors
+ * like KWin 6 render Gamma 2.2 into the scanout plane and program the CRTC
+ * GAMMA_LUT with the PQ OETF. Cached by (crtc_id, blob_id) so steady frames
+ * skip reading and resampling the kernel blob. */
+static void read_crtc_gamma_lut(drmtap_ctx *ctx, uint32_t crtc_id) {
+    if (crtc_id == 0 || ctx->cur_hdr_eotf != DRMTAP_EOTF_PQ) {
+        ctx->cur_has_gamma_lut = 0;
+        ctx->cur_gamma_lut_blob_id = 0;
+        ctx->cur_gamma_lut_crtc_id = 0;
+        return;
+    }
+    drmModeObjectProperties *cprops = drmModeObjectGetProperties(
+        ctx->drm_fd, crtc_id, DRM_MODE_OBJECT_CRTC);
+    if (!cprops) {
+        ctx->cur_has_gamma_lut = 0;
+        ctx->cur_gamma_lut_blob_id = 0;
+        ctx->cur_gamma_lut_crtc_id = 0;
+        return;
+    }
+    uint32_t blob_id = 0;
+    for (uint32_t p = 0; p < cprops->count_props; p++) {
+        drmModePropertyRes *prop = drmModeGetProperty(ctx->drm_fd, cprops->props[p]);
+        if (!prop) {
+            continue;
+        }
+        if (strcmp(prop->name, "GAMMA_LUT") == 0) {
+            blob_id = (uint32_t)cprops->prop_values[p];
+            drmModeFreeProperty(prop);
+            break;
+        }
+        drmModeFreeProperty(prop);
+    }
+    drmModeFreeObjectProperties(cprops);
+
+    if (blob_id == 0) {
+        ctx->cur_has_gamma_lut = 0;
+        ctx->cur_gamma_lut_blob_id = 0;
+        ctx->cur_gamma_lut_crtc_id = crtc_id;
+        return;
+    }
+    if (blob_id == ctx->cur_gamma_lut_blob_id && crtc_id == ctx->cur_gamma_lut_crtc_id) {
+        return;
+    }
+    ctx->cur_has_gamma_lut = 0;
+    ctx->cur_gamma_lut_blob_id = 0;
+    ctx->cur_gamma_lut_crtc_id = crtc_id;
+    drmModePropertyBlobRes *blob = drmModeGetPropertyBlob(ctx->drm_fd, blob_id);
+    if (!blob) {
+        return;
+    }
+    if (blob->data && blob->length >= 16u && (blob->length % 8u) == 0) {
+        size_t n_entries = blob->length / 8u;
+        if (drmtap_gamma_lut_resample_u16x4((const uint16_t *)blob->data,
+                                            n_entries, ctx->cur_gamma_lut)) {
+            ctx->cur_has_gamma_lut = 1;
+            drmtap_debug_log(ctx, "direct: CRTC %u GAMMA_LUT blob=%u (%zu entries -> %u)",
+                             crtc_id, blob_id, n_entries, DRMTAP_GAMMA_LUT_N);
+        }
+        ctx->cur_gamma_lut_blob_id = blob_id;
+    }
+    drmModeFreePropertyBlob(blob);
+}
+
 static void read_hdr_metadata_direct(drmtap_ctx *ctx, uint32_t crtc_id) {
     ctx->cur_hdr_eotf = 0;
     ctx->cur_hdr_max_nits = 0;
     if (crtc_id == 0) {
+        ctx->cur_has_gamma_lut = 0;
         return;
     }
     drmModeRes *res = drmModeGetResources(ctx->drm_fd);
@@ -238,6 +302,7 @@ static void read_hdr_metadata_direct(drmtap_ctx *ctx, uint32_t crtc_id) {
         drmtap_debug_log(ctx, "direct: HDR scanout eotf=%u peak=%u nits",
                          ctx->cur_hdr_eotf, ctx->cur_hdr_max_nits);
     }
+    read_crtc_gamma_lut(ctx, crtc_id);
 }
 
 /* A context opened with crtc_id 0 captures the first CRTC that has a mode. It is chosen
@@ -1282,6 +1347,12 @@ static int helper_layers(drmtap_ctx *ctx, drmtap_layer_set *s) {
     }
     ctx->cur_hdr_eotf = s->hdr_eotf;
     ctx->cur_hdr_max_nits = s->hdr_max_nits;
+    ctx->cur_gamma_lut_blob_id = 0;
+    ctx->cur_gamma_lut_crtc_id = 0;
+    ctx->cur_has_gamma_lut = s->has_gamma_lut;
+    if (s->has_gamma_lut) {
+        memcpy(ctx->cur_gamma_lut, s->gamma_lut, sizeof(ctx->cur_gamma_lut));
+    }
     return 0;
 }
 
@@ -1434,6 +1505,10 @@ static int grab_composed(drmtap_ctx *ctx, drmtap_frame_info *frame, int allow_he
         }
         s.hdr_eotf = ctx->cur_hdr_eotf;
         s.hdr_max_nits = ctx->cur_hdr_max_nits;
+        s.has_gamma_lut = ctx->cur_has_gamma_lut;
+        if (s.has_gamma_lut) {
+            memcpy(s.gamma_lut, ctx->cur_gamma_lut, sizeof(s.gamma_lut));
+        }
     }
     if (retried) {
         drmtap_debug_log(ctx, "layers: a plane flipped during the export; read them again");
@@ -2207,11 +2282,12 @@ static int reduce_linear_to_xrgb8888(drmtap_ctx *ctx, void *data,
     int hdr = (ctx->cur_hdr_eotf == DRMTAP_EOTF_PQ);
     int ret;
 
+    const uint16_t *glut = (hdr && ctx->cur_has_gamma_lut) ? ctx->cur_gamma_lut : NULL;
     if (is_ar30) {
         if (hdr) {
-            ret = drmtap_tonemap_hdr10(data, out,
+            ret = drmtap_tonemap_hdr10_lut(data, out,
                     frame->width, frame->height, frame->stride, dst_stride,
-                    fmt, ctx->cur_hdr_max_nits);
+                    fmt, ctx->cur_hdr_max_nits, glut);
         } else {
             ret = drmtap_convert_format(data, out,
                     frame->width, frame->height, frame->stride, dst_stride,
@@ -2219,9 +2295,9 @@ static int reduce_linear_to_xrgb8888(drmtap_ctx *ctx, void *data,
         }
     } else if (is_rgb16) {
         int bgr = (fmt == DRMTAP_FMT_XB48 || fmt == DRMTAP_FMT_AB48);
-        ret = drmtap_convert_rgb16(data, out,
+        ret = drmtap_convert_rgb16_lut(data, out,
                 frame->width, frame->height, frame->stride, dst_stride,
-                bgr, ctx->cur_hdr_eotf, ctx->cur_hdr_max_nits);
+                bgr, ctx->cur_hdr_eotf, ctx->cur_hdr_max_nits, glut);
     } else {
         /* Half-float FP16 (XR4H family): linear-light decode + sRGB re-encode. */
         int bgr = (fmt == DRMTAP_FMT_XB4H || fmt == DRMTAP_FMT_AB4H);
@@ -2482,11 +2558,12 @@ static int gpu_auto_process(drmtap_ctx *ctx, void *data,
                     drmtap_debug_log(ctx,
                         "auto-process: HDR10 AR30 -> tone-map to SDR (peak=%u)",
                         ctx->cur_hdr_max_nits);
-                    conv = drmtap_tonemap_hdr10(
+                    conv = drmtap_tonemap_hdr10_lut(
                         out, out,
                         frame->width, frame->height,
                         frame->stride, frame->stride,
-                        frame->format, ctx->cur_hdr_max_nits);
+                        frame->format, ctx->cur_hdr_max_nits,
+                        ctx->cur_has_gamma_lut ? ctx->cur_gamma_lut : NULL);
                 } else {
                     drmtap_debug_log(ctx,
                         "auto-process: SDR 10-bit AR30 -> 8-bit XRGB8888");
@@ -3337,14 +3414,18 @@ static uint32_t format_min_bpp(uint32_t fourcc) {
 }
 
 static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc *desc,
+                          uint8_t has_gamma_lut, const uint16_t *gamma_lut,
                           drmtap_frame_info *frame);
 /* Public entry: see drmtap_error_ensure (every error return leaves a message). */
 int drmtap_convert_dmabuf(drmtap_ctx *ctx, const drmtap_dmabuf_desc *desc,
                           drmtap_frame_info *frame) {
     unsigned mark = drmtap_error_mark(ctx);
-    return drmtap_error_ensure(ctx, mark, drmtap_convert_dmabuf_impl(ctx, desc, frame), "drmtap_convert_dmabuf");
+    return drmtap_error_ensure(ctx, mark,
+                               drmtap_convert_dmabuf_impl(ctx, desc, 0, NULL, frame),
+                               "drmtap_convert_dmabuf");
 }
 static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc *desc,
+                          uint8_t has_gamma_lut, const uint16_t *gamma_lut,
                           drmtap_frame_info *frame) {
     if (!ctx || !desc || !frame) {
         return -EINVAL;
@@ -3393,6 +3474,14 @@ static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc 
     }
     ctx->cur_hdr_eotf = desc->hdr_eotf;
     ctx->cur_hdr_max_nits = desc->hdr_max_nits;
+    /* Invalidate direct CRTC cache so a subsequent direct grab on the same KMS
+     * context re-reads the CRTC GAMMA_LUT instead of hitting a stale cache key. */
+    ctx->cur_gamma_lut_blob_id = 0;
+    ctx->cur_gamma_lut_crtc_id = 0;
+    ctx->cur_has_gamma_lut = (has_gamma_lut && gamma_lut) ? 1u : 0u;
+    if (ctx->cur_has_gamma_lut) {
+        memcpy(ctx->cur_gamma_lut, gamma_lut, sizeof(ctx->cur_gamma_lut));
+    }
 
     memset(frame, 0, sizeof(*frame));
     frame->width = desc->width;
@@ -3672,6 +3761,10 @@ static int packet_from_desc(drmtap_ctx *ctx, drmtap_packet *pkt) {
     s.crtc_h = d.height;
     s.hdr_eotf = d.hdr_eotf;
     s.hdr_max_nits = d.hdr_max_nits;
+    s.has_gamma_lut = ctx->cur_has_gamma_lut;
+    if (s.has_gamma_lut) {
+        memcpy(s.gamma_lut, ctx->cur_gamma_lut, sizeof(s.gamma_lut));
+    }
     l->plane_id = ctx->grab_plane_id;
     l->fb_id = d.fb_id;
     l->fb_width = d.width;
@@ -3798,6 +3891,10 @@ static int drmtap_grab_packet_impl(drmtap_ctx *ctx, drmtap_packet *pkt) {
     }
     s.hdr_eotf = ctx->cur_hdr_eotf;
     s.hdr_max_nits = ctx->cur_hdr_max_nits;
+    s.has_gamma_lut = ctx->cur_has_gamma_lut;
+    if (s.has_gamma_lut) {
+        memcpy(s.gamma_lut, ctx->cur_gamma_lut, sizeof(s.gamma_lut));
+    }
     return packet_fill(ctx, pkt, &s);
 }
 
@@ -3864,7 +3961,8 @@ static int convert_one_layer(drmtap_ctx *ctx, const drmtap_layer_set *s, uint32_
     }
     d.hdr_eotf = s->hdr_eotf;
     d.hdr_max_nits = s->hdr_max_nits;
-    return drmtap_convert_dmabuf(ctx, &d, frame);
+    return drmtap_convert_dmabuf_impl(ctx, &d, s->has_gamma_lut,
+                                      s->has_gamma_lut ? s->gamma_lut : NULL, frame);
 }
 
 static int drmtap_convert_packet_impl(drmtap_ctx *ctx, const void *bytes, size_t len,
@@ -3905,6 +4003,12 @@ static int drmtap_convert_packet_impl(drmtap_ctx *ctx, const void *bytes, size_t
     }
     ctx->cur_hdr_eotf = s.hdr_eotf;
     ctx->cur_hdr_max_nits = s.hdr_max_nits;
+    ctx->cur_gamma_lut_blob_id = 0;
+    ctx->cur_gamma_lut_crtc_id = 0;
+    ctx->cur_has_gamma_lut = s.has_gamma_lut;
+    if (s.has_gamma_lut) {
+        memcpy(ctx->cur_gamma_lut, s.gamma_lut, sizeof(ctx->cur_gamma_lut));
+    }
     ctx->last_frame_composed = 0;
     if (s.count == 1 && (drmtap_layer_is_screen(&s.layers[0], s.crtc_w, s.crtc_h) ||
                          !one_layer_should_compose(ctx, &s.layers[0], s.crtc_id, s.crtc_w,

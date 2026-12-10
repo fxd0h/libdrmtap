@@ -1014,16 +1014,17 @@ static void ensure_linear_texture(egl_state_t *state, uint32_t w, uint32_t h) {
 
 /* Upload the 64-entry RGB16 CRTC GAMMA_LUT into a 64x2 RGBA8 texture on
  * GL_TEXTURE1 (row 0 = hi bytes, row 1 = lo bytes), avoiding any ES 2.0
- * 16-bit texture extension. Re-uploads only when the LUT contents change. */
-static void bind_gamma_lut_texture(egl_state_t *st, const drmtap_ctx *ctx,
-                                   GLuint prog, int hdr_on) {
+ * 16-bit texture extension. Re-uploads only when the LUT contents change.
+ * Returns 0 on success or -EIO if the GL texture upload failed. */
+static int bind_gamma_lut_texture(egl_state_t *st, const drmtap_ctx *ctx,
+                                  GLuint prog, int hdr_on) {
     int has_lut = (hdr_on && ctx->cur_has_gamma_lut) ? 1 : 0;
     /* Always bind u_lut to unit 1 so sampler2D never shares unit 0 with
      * samplerExternalOES (which raises GL_INVALID_OPERATION in ES 2.0/3.0). */
     glUniform1i(glGetUniformLocation(prog, "u_lut"), 1);
     glUniform1i(glGetUniformLocation(prog, "u_has_lut"), has_lut);
     if (!has_lut) {
-        return;
+        return 0;
     }
     glActiveTexture(GL_TEXTURE1);
     if (!st->lut_texture) {
@@ -1052,10 +1053,18 @@ static void bind_gamma_lut_texture(egl_state_t *st, const drmtap_ctx *ctx,
         }
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, DRMTAP_GAMMA_LUT_N, 2, 0,
                      GL_RGBA, GL_UNSIGNED_BYTE, texels);
+        GLenum err = glGetError();
+        if (err != GL_NO_ERROR) {
+            st->lut_uploaded = 0;
+            glActiveTexture(GL_TEXTURE0);
+            drmtap_debug_log(ctx, "EGL: GL error 0x%x uploading CRTC GAMMA_LUT", err);
+            return -EIO;
+        }
         memcpy(st->uploaded_lut, ctx->cur_gamma_lut, sizeof(st->uploaded_lut));
         st->lut_uploaded = 1;
     }
     glActiveTexture(GL_TEXTURE0);
+    return 0;
 }
 
 /* Import a DMA-BUF as an EGLImage, retrying with progressively simpler
@@ -1589,7 +1598,10 @@ static int egl_convert_impl(drmtap_ctx *ctx,
      * from the connector HDR_OUTPUT_METADATA (carried on ctx). ctx is
      * non-NULL here — the function returns -EINVAL up top otherwise. */
     glUniform1i(glGetUniformLocation(state.program, "u_hdr"), hdr_on);
-    bind_gamma_lut_texture(&state, ctx, state.program, hdr_on);
+    ret = bind_gamma_lut_texture(&state, ctx, state.program, hdr_on);
+    if (ret != 0) {
+        goto cleanup;
+    }
     {
         uint32_t mn = (ctx->cur_hdr_max_nits > 0)
                           ? ctx->cur_hdr_max_nits : 1000u;
@@ -2117,7 +2129,10 @@ static int egl_compose_impl(drmtap_ctx *ctx, const drmtap_layer_set *set,
     glUniform1i(glGetUniformLocation(prog, "image"), 0);
     int hdr_on = (ctx->cur_hdr_eotf == DRMTAP_EOTF_PQ) ? 1 : 0;
     glUniform1i(glGetUniformLocation(prog, "u_hdr"), hdr_on);
-    bind_gamma_lut_texture(&state, ctx, prog, hdr_on);
+    ret = bind_gamma_lut_texture(&state, ctx, prog, hdr_on);
+    if (ret != 0) {
+        goto cleanup;
+    }
     {
         uint32_t mn = (ctx->cur_hdr_max_nits > 0) ? ctx->cur_hdr_max_nits : 1000u;
         glUniform1f(glGetUniformLocation(prog, "u_peak_n"), (float)((double)mn / 203.0));

@@ -341,6 +341,9 @@ typedef struct {
     GLuint linear_texture;
     uint32_t tex_width;
     uint32_t tex_height;
+    GLuint lut_texture;        /* 64x2 RGBA8 (row0=hi, row1=lo) for 16-bit CRTC GAMMA_LUT */
+    uint8_t lut_uploaded;
+    uint16_t uploaded_lut[DRMTAP_GAMMA_LUT_N * 3];
     int initialized;
     egl_image_slot_t image_slots[DRMTAP_EGL_IMAGE_SLOTS];
     unsigned next_evict;  /* round-robin eviction cursor for image_slots */
@@ -441,9 +444,27 @@ static const char *fragment_shader_src =
     "#extension GL_OES_EGL_image_external : require\n"
     "precision highp float;\n"
     "uniform samplerExternalOES image;\n"
+    "uniform sampler2D u_lut;\n"
+    "uniform int u_has_lut;\n"
     "uniform int u_hdr;\n"
     "uniform float u_peak_n;\n"
     "varying vec2 v_texcoord;\n"
+    "vec3 sample_lut_at(float idx) {\n"
+    "    float u = (idx + 0.5) / 64.0;\n"
+    "    vec3 hi = texture2D(u_lut, vec2(u, 0.25)).rgb;\n"
+    "    vec3 lo = texture2D(u_lut, vec2(u, 0.75)).rgb;\n"
+    "    return (hi * 65280.0 + lo * 255.0) / 65535.0;\n"
+    "}\n"
+    "vec3 apply_gamma_lut(vec3 c) {\n"
+    "    vec3 p = clamp(c, 0.0, 1.0) * 63.0;\n"
+    "    vec3 i0 = floor(p);\n"
+    "    vec3 i1 = min(i0 + 1.0, 63.0);\n"
+    "    vec3 f = p - i0;\n"
+    "    return vec3(\n"
+    "        mix(sample_lut_at(i0.r).r, sample_lut_at(i1.r).r, f.r),\n"
+    "        mix(sample_lut_at(i0.g).g, sample_lut_at(i1.g).g, f.g),\n"
+    "        mix(sample_lut_at(i0.b).b, sample_lut_at(i1.b).b, f.b));\n"
+    "}\n"
     "float pq_eotf(float e) {\n"
     "    float m1 = 0.1593017578125;\n"
     "    float m2 = 78.84375;\n"
@@ -471,9 +492,10 @@ static const char *fragment_shader_src =
     "void main() {\n"
     "    vec4 c = texture2D(image, v_texcoord);\n"
     "    if (u_hdr == 1) {\n"
-    "        float R = pq_eotf(c.r);\n"
-    "        float G = pq_eotf(c.g);\n"
-    "        float B = pq_eotf(c.b);\n"
+    "        vec3 pq = (u_has_lut == 1) ? apply_gamma_lut(c.rgb) : c.rgb;\n"
+    "        float R = pq_eotf(pq.r);\n"
+    "        float G = pq_eotf(pq.g);\n"
+    "        float B = pq_eotf(pq.b);\n"
     "        float r =  1.660491 * R - 0.587641 * G - 0.072850 * B;\n"
     "        float g = -0.124550 * R + 1.132900 * G - 0.008349 * B;\n"
     "        float b = -0.018151 * R - 0.100579 * G + 1.118730 * B;\n"
@@ -929,6 +951,9 @@ static void egl_cleanup(egl_state_t *st) {
     if (st->linear_texture) {
         glDeleteTextures(1, &st->linear_texture);
     }
+    if (st->lut_texture) {
+        glDeleteTextures(1, &st->lut_texture);
+    }
     if (st->fbo) {
         glDeleteFramebuffers(1, &st->fbo);
     }
@@ -951,6 +976,8 @@ static void egl_cleanup(egl_state_t *st) {
     st->compose_program = 0;
     st->fbo = 0;
     st->linear_texture = 0;
+    st->lut_texture = 0;
+    st->lut_uploaded = 0;
     st->tex_width = 0;
     st->tex_height = 0;
     st->initialized = 0;
@@ -983,6 +1010,61 @@ static void ensure_linear_texture(egl_state_t *state, uint32_t w, uint32_t h) {
     glBindTexture(GL_TEXTURE_2D, 0);
     state->tex_width = w;
     state->tex_height = h;
+}
+
+/* Upload the 64-entry RGB16 CRTC GAMMA_LUT into a 64x2 RGBA8 texture on
+ * GL_TEXTURE1 (row 0 = hi bytes, row 1 = lo bytes), avoiding any ES 2.0
+ * 16-bit texture extension. Re-uploads only when the LUT contents change.
+ * Returns 0 on success or -EIO if the GL texture upload failed. */
+static int bind_gamma_lut_texture(egl_state_t *st, const drmtap_ctx *ctx,
+                                  GLuint prog, int hdr_on) {
+    int has_lut = (hdr_on && ctx->cur_has_gamma_lut) ? 1 : 0;
+    /* Always bind u_lut to unit 1 so sampler2D never shares unit 0 with
+     * samplerExternalOES (which raises GL_INVALID_OPERATION in ES 2.0/3.0). */
+    glUniform1i(glGetUniformLocation(prog, "u_lut"), 1);
+    glUniform1i(glGetUniformLocation(prog, "u_has_lut"), has_lut);
+    if (!has_lut) {
+        return 0;
+    }
+    glActiveTexture(GL_TEXTURE1);
+    if (!st->lut_texture) {
+        glGenTextures(1, &st->lut_texture);
+        glBindTexture(GL_TEXTURE_2D, st->lut_texture);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    } else {
+        glBindTexture(GL_TEXTURE_2D, st->lut_texture);
+    }
+    if (!st->lut_uploaded ||
+        memcmp(st->uploaded_lut, ctx->cur_gamma_lut, sizeof(st->uploaded_lut)) != 0) {
+        uint8_t texels[DRMTAP_GAMMA_LUT_N * 2u * 4u];
+        for (uint32_t i = 0; i < DRMTAP_GAMMA_LUT_N; i++) {
+            uint16_t r = ctx->cur_gamma_lut[i * 3u + 0u];
+            uint16_t g = ctx->cur_gamma_lut[i * 3u + 1u];
+            uint16_t b = ctx->cur_gamma_lut[i * 3u + 2u];
+            uint8_t *hi = texels + i * 4u;
+            uint8_t *lo = texels + (DRMTAP_GAMMA_LUT_N + i) * 4u;
+            hi[0] = (uint8_t)(r >> 8);   hi[1] = (uint8_t)(g >> 8);
+            hi[2] = (uint8_t)(b >> 8);   hi[3] = 255u;
+            lo[0] = (uint8_t)(r & 0xff); lo[1] = (uint8_t)(g & 0xff);
+            lo[2] = (uint8_t)(b & 0xff); lo[3] = 255u;
+        }
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, DRMTAP_GAMMA_LUT_N, 2, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, texels);
+        GLenum err = glGetError();
+        if (err != GL_NO_ERROR) {
+            st->lut_uploaded = 0;
+            glActiveTexture(GL_TEXTURE0);
+            drmtap_debug_log(ctx, "EGL: GL error 0x%x uploading CRTC GAMMA_LUT", err);
+            return -EIO;
+        }
+        memcpy(st->uploaded_lut, ctx->cur_gamma_lut, sizeof(st->uploaded_lut));
+        st->lut_uploaded = 1;
+    }
+    glActiveTexture(GL_TEXTURE0);
+    return 0;
 }
 
 /* Import a DMA-BUF as an EGLImage, retrying with progressively simpler
@@ -1516,6 +1598,10 @@ static int egl_convert_impl(drmtap_ctx *ctx,
      * from the connector HDR_OUTPUT_METADATA (carried on ctx). ctx is
      * non-NULL here — the function returns -EINVAL up top otherwise. */
     glUniform1i(glGetUniformLocation(state.program, "u_hdr"), hdr_on);
+    ret = bind_gamma_lut_texture(&state, ctx, state.program, hdr_on);
+    if (ret != 0) {
+        goto cleanup;
+    }
     {
         uint32_t mn = (ctx->cur_hdr_max_nits > 0)
                           ? ctx->cur_hdr_max_nits : 1000u;
@@ -1668,11 +1754,29 @@ static const char *compose_fs_src =
     "#extension GL_OES_EGL_image_external : require\n"
     "precision highp float;\n"
     "uniform samplerExternalOES image;\n"
+    "uniform sampler2D u_lut;\n"
+    "uniform int u_has_lut;\n"
     "uniform int u_hdr;\n"
     "uniform float u_peak_n;\n"
     "uniform float u_alpha;\n"
     "uniform int u_blend;\n"
     "varying vec2 v_texcoord;\n"
+    "vec3 sample_lut_at(float idx) {\n"
+    "    float u = (idx + 0.5) / 64.0;\n"
+    "    vec3 hi = texture2D(u_lut, vec2(u, 0.25)).rgb;\n"
+    "    vec3 lo = texture2D(u_lut, vec2(u, 0.75)).rgb;\n"
+    "    return (hi * 65280.0 + lo * 255.0) / 65535.0;\n"
+    "}\n"
+    "vec3 apply_gamma_lut(vec3 c) {\n"
+    "    vec3 p = clamp(c, 0.0, 1.0) * 63.0;\n"
+    "    vec3 i0 = floor(p);\n"
+    "    vec3 i1 = min(i0 + 1.0, 63.0);\n"
+    "    vec3 f = p - i0;\n"
+    "    return vec3(\n"
+    "        mix(sample_lut_at(i0.r).r, sample_lut_at(i1.r).r, f.r),\n"
+    "        mix(sample_lut_at(i0.g).g, sample_lut_at(i1.g).g, f.g),\n"
+    "        mix(sample_lut_at(i0.b).b, sample_lut_at(i1.b).b, f.b));\n"
+    "}\n"
     "float pq_eotf(float e) {\n"
     "    float m1 = 0.1593017578125;\n"
     "    float m2 = 78.84375;\n"
@@ -1701,9 +1805,10 @@ static const char *compose_fs_src =
     "    vec4 c = texture2D(image, v_texcoord);\n"
     "    vec3 rgb = c.rgb;\n"
     "    if (u_hdr == 1) {\n"
-    "        float R = pq_eotf(c.r);\n"
-    "        float G = pq_eotf(c.g);\n"
-    "        float B = pq_eotf(c.b);\n"
+    "        vec3 pq = (u_has_lut == 1) ? apply_gamma_lut(c.rgb) : c.rgb;\n"
+    "        float R = pq_eotf(pq.r);\n"
+    "        float G = pq_eotf(pq.g);\n"
+    "        float B = pq_eotf(pq.b);\n"
     "        float r =  1.660491 * R - 0.587641 * G - 0.072850 * B;\n"
     "        float g = -0.124550 * R + 1.132900 * G - 0.008349 * B;\n"
     "        float b = -0.018151 * R - 0.100579 * G + 1.118730 * B;\n"
@@ -2022,8 +2127,12 @@ static int egl_compose_impl(drmtap_ctx *ctx, const drmtap_layer_set *set,
     GLuint prog = state.compose_program;
     glUseProgram(prog);
     glUniform1i(glGetUniformLocation(prog, "image"), 0);
-    glUniform1i(glGetUniformLocation(prog, "u_hdr"),
-                ctx->cur_hdr_eotf == DRMTAP_EOTF_PQ ? 1 : 0);
+    int hdr_on = (ctx->cur_hdr_eotf == DRMTAP_EOTF_PQ) ? 1 : 0;
+    glUniform1i(glGetUniformLocation(prog, "u_hdr"), hdr_on);
+    ret = bind_gamma_lut_texture(&state, ctx, prog, hdr_on);
+    if (ret != 0) {
+        goto cleanup;
+    }
     {
         uint32_t mn = (ctx->cur_hdr_max_nits > 0) ? ctx->cur_hdr_max_nits : 1000u;
         glUniform1f(glGetUniformLocation(prog, "u_peak_n"), (float)((double)mn / 203.0));

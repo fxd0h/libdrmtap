@@ -1004,6 +1004,54 @@ static int layers_and_send(int sock, int drm_fd, uint32_t crtc_id) {
         goto fail;
     }
     read_hdr_metadata(drm_fd, crtc_id, &s.hdr_eotf, &s.hdr_max_nits);
+    s.has_gamma_lut = 0;
+    if (s.hdr_eotf == 2u) {
+        static uint32_t lut_crtc = 0, lut_blob = 0;
+        static uint8_t lut_valid = 0;
+        static uint16_t lut_cache[DRMTAP_GAMMA_LUT_N * 3];
+        drmModeObjectProperties *cprops = drmModeObjectGetProperties(
+            drm_fd, crtc_id, DRM_MODE_OBJECT_CRTC);
+        uint32_t blob_id = 0;
+        if (cprops) {
+            for (uint32_t p = 0; p < cprops->count_props; p++) {
+                drmModePropertyRes *prop = drmModeGetProperty(drm_fd, cprops->props[p]);
+                if (!prop) {
+                    continue;
+                }
+                if (strcmp(prop->name, "GAMMA_LUT") == 0) {
+                    blob_id = (uint32_t)cprops->prop_values[p];
+                    drmModeFreeProperty(prop);
+                    break;
+                }
+                drmModeFreeProperty(prop);
+            }
+            drmModeFreeObjectProperties(cprops);
+        }
+        if (blob_id == 0) {
+            lut_valid = 0;
+            lut_blob = 0;
+            lut_crtc = crtc_id;
+        } else if (blob_id != lut_blob || crtc_id != lut_crtc) {
+            lut_valid = 0;
+            lut_blob = 0;
+            lut_crtc = crtc_id;
+            drmModePropertyBlobRes *blob = drmModeGetPropertyBlob(drm_fd, blob_id);
+            if (blob) {
+                if (blob->data && blob->length >= 16u && (blob->length % 8u) == 0) {
+                    if (drmtap_gamma_lut_resample_u16x4((const uint16_t *)blob->data,
+                                                        blob->length / 8u, lut_cache)) {
+                        lut_valid = 1;
+                    }
+                    lut_blob = blob_id;
+                }
+                drmModeFreePropertyBlob(blob);
+            }
+        }
+        if (lut_valid) {
+            s.has_gamma_lut = 1;
+            memcpy(s.gamma_lut, lut_cache, sizeof(s.gamma_lut));
+        }
+    }
     int len = drmtap_packet_encode(&s, buf, sizeof(buf));
     if (len < 0) {
         drmtap_layers_close_fds(&s);

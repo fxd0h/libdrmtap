@@ -187,6 +187,8 @@ static void read_crtc_gamma_lut(drmtap_ctx *ctx, uint32_t crtc_id) {
         ctx->drm_fd, crtc_id, DRM_MODE_OBJECT_CRTC);
     if (!cprops) {
         ctx->cur_has_gamma_lut = 0;
+        ctx->cur_gamma_lut_blob_id = 0;
+        ctx->cur_gamma_lut_crtc_id = 0;
         return;
     }
     uint32_t blob_id = 0;
@@ -1345,6 +1347,8 @@ static int helper_layers(drmtap_ctx *ctx, drmtap_layer_set *s) {
     }
     ctx->cur_hdr_eotf = s->hdr_eotf;
     ctx->cur_hdr_max_nits = s->hdr_max_nits;
+    ctx->cur_gamma_lut_blob_id = 0;
+    ctx->cur_gamma_lut_crtc_id = 0;
     ctx->cur_has_gamma_lut = s->has_gamma_lut;
     if (s->has_gamma_lut) {
         memcpy(ctx->cur_gamma_lut, s->gamma_lut, sizeof(ctx->cur_gamma_lut));
@@ -2554,11 +2558,12 @@ static int gpu_auto_process(drmtap_ctx *ctx, void *data,
                     drmtap_debug_log(ctx,
                         "auto-process: HDR10 AR30 -> tone-map to SDR (peak=%u)",
                         ctx->cur_hdr_max_nits);
-                    conv = drmtap_tonemap_hdr10(
+                    conv = drmtap_tonemap_hdr10_lut(
                         out, out,
                         frame->width, frame->height,
                         frame->stride, frame->stride,
-                        frame->format, ctx->cur_hdr_max_nits);
+                        frame->format, ctx->cur_hdr_max_nits,
+                        ctx->cur_has_gamma_lut ? ctx->cur_gamma_lut : NULL);
                 } else {
                     drmtap_debug_log(ctx,
                         "auto-process: SDR 10-bit AR30 -> 8-bit XRGB8888");
@@ -3469,6 +3474,10 @@ static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc 
     }
     ctx->cur_hdr_eotf = desc->hdr_eotf;
     ctx->cur_hdr_max_nits = desc->hdr_max_nits;
+    /* Invalidate direct CRTC cache so a subsequent direct grab on the same KMS
+     * context re-reads the CRTC GAMMA_LUT instead of hitting a stale cache key. */
+    ctx->cur_gamma_lut_blob_id = 0;
+    ctx->cur_gamma_lut_crtc_id = 0;
     ctx->cur_has_gamma_lut = (has_gamma_lut && gamma_lut) ? 1u : 0u;
     if (ctx->cur_has_gamma_lut) {
         memcpy(ctx->cur_gamma_lut, gamma_lut, sizeof(ctx->cur_gamma_lut));
@@ -3994,6 +4003,8 @@ static int drmtap_convert_packet_impl(drmtap_ctx *ctx, const void *bytes, size_t
     }
     ctx->cur_hdr_eotf = s.hdr_eotf;
     ctx->cur_hdr_max_nits = s.hdr_max_nits;
+    ctx->cur_gamma_lut_blob_id = 0;
+    ctx->cur_gamma_lut_crtc_id = 0;
     ctx->cur_has_gamma_lut = s.has_gamma_lut;
     if (s.has_gamma_lut) {
         memcpy(ctx->cur_gamma_lut, s.gamma_lut, sizeof(ctx->cur_gamma_lut));
