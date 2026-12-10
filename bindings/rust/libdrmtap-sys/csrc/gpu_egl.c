@@ -1051,6 +1051,15 @@ static int bind_gamma_lut_texture(egl_state_t *st, const drmtap_ctx *ctx,
             lo[0] = (uint8_t)(r & 0xff); lo[1] = (uint8_t)(g & 0xff);
             lo[2] = (uint8_t)(b & 0xff); lo[3] = 255u;
         }
+        /* Check for any pre-existing GL error from earlier calls in this frame
+         * before uploading, so we neither swallow an earlier error nor blame
+         * glTexImage2D for it. */
+        GLenum prior_err = glGetError();
+        if (prior_err != GL_NO_ERROR) {
+            glActiveTexture(GL_TEXTURE0);
+            drmtap_debug_log(ctx, "EGL: GL error 0x%x before CRTC GAMMA_LUT upload", prior_err);
+            return -EIO;
+        }
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, DRMTAP_GAMMA_LUT_N, 2, 0,
                      GL_RGBA, GL_UNSIGNED_BYTE, texels);
         GLenum err = glGetError();

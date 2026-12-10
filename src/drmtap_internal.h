@@ -229,11 +229,11 @@ struct drmtap_ctx {
     int      rot_prop_state;
     uint32_t cur_hdr_eotf;     /* DRMTAP_EOTF_* */
     uint32_t cur_hdr_max_nits; /* peak luminance, 0 = unknown */
-    /* Cached CRTC GAMMA_LUT for HDR (PQ) scanouts: KWin 6 renders Gamma 2.2
-     * into the plane and applies the PQ OETF in the CRTC GAMMA_LUT. Keyed by
-     * (crtc_id, blob_id) so steady frames skip reading the kernel blob. */
-    uint32_t cur_gamma_lut_crtc_id;
-    uint32_t cur_gamma_lut_blob_id;
+    /* CRTC color-pipeline property-id cache (GAMMA_LUT, DEGAMMA_LUT, CTM) and
+     * current-frame GAMMA_LUT payload for PQ HDR scanouts (KWin 6 renders
+     * Gamma 2.2 into the plane and encodes PQ in the CRTC GAMMA_LUT). */
+    drmtap_crtc_color_cache crtc_color_cache;
+    int      logged_crtc_color_pipeline; /* said once when DEGAMMA_LUT or CTM is set */
     uint8_t  cur_has_gamma_lut;
     uint16_t cur_gamma_lut[DRMTAP_GAMMA_LUT_N * 3];
 
@@ -255,6 +255,9 @@ struct drmtap_ctx {
     int      helper_no_layers;
     int      helper_layers_ok;
     int      helper_layers_retried;
+    int      helper_no_layers2;
+    int      helper_layers2_ok;
+    int      helper_layers2_retried;
     /* CLOCK_MONOTONIC ms until which CMD_GRAB_LAYERS is not asked again, after the
      * helper answered that it could not export the layers. Without it such a state
      * cost a failed request, a CMD_GRAB fallback and a helper stderr line on every

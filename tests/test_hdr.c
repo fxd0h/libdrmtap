@@ -206,6 +206,52 @@ static void test_gamma_lut(void) {
     TEST_ASSERT(b_fix >= 108 && b_fix <= 124);
     printf("  PASS: CRTC GAMMA_LUT resample + HDR10 pre-PQ application (coral G %d -> %d)\n",
            g_bug, g_fix);
+
+    /* Distinct per-channel curves so a channel swap in resampling, eval_gamma_lut16,
+     * or RGB/BGR unpacking cannot pass silently. For a neutral gray input (0.5,0.5,0.5):
+     *   R -> ~200 nits, G -> ~90 nits, B -> ~35 nits (all non-zero after BT.2020->709). */
+    uint16_t ch_raw[256 * 4];
+    for (int i = 0; i < 256; i++) {
+        double x = (double)i / 255.0;
+        double g22 = pow(x, 2.2);
+        ch_raw[i * 4 + 0] = (uint16_t)(pq_inverse(g22 * 920.0) * 65535.0 + 0.5);
+        ch_raw[i * 4 + 1] = (uint16_t)(pq_inverse(g22 * 414.0) * 65535.0 + 0.5);
+        ch_raw[i * 4 + 2] = (uint16_t)(pq_inverse(g22 * 160.0) * 65535.0 + 0.5);
+        ch_raw[i * 4 + 3] = 0;
+    }
+    uint16_t ch_lut[DRMTAP_GAMMA_LUT_N * 3];
+    TEST_ASSERT(drmtap_gamma_lut_resample_u16x4(ch_raw, 256, ch_lut) == 1);
+    /* Verify channel separation survived resampling at the midpoint entry. */
+    uint32_t mid = DRMTAP_GAMMA_LUT_N / 2u;
+    TEST_ASSERT(ch_lut[mid * 3u + 0u] > ch_lut[mid * 3u + 1u] + 2000u);
+    TEST_ASSERT(ch_lut[mid * 3u + 1u] > ch_lut[mid * 3u + 2u] + 2000u);
+
+    uint32_t half10 = 512u;
+    uint32_t gray_xr30 = (3u << 30) | (half10 << 20) | (half10 << 10) | half10;
+    uint32_t out_xr30 = 0, out_ab30 = 0;
+    TEST_ASSERT(drmtap_tonemap_hdr10_lut(&gray_xr30, &out_xr30, 1, 1, 4, 4,
+                                         0x30335258u, 1000, ch_lut) == 0);
+    TEST_ASSERT(drmtap_tonemap_hdr10_lut(&gray_xr30, &out_ab30, 1, 1, 4, 4,
+                                         0x30334241u, 1000, ch_lut) == 0);
+    int r30 = (int)((out_xr30 >> 16) & 0xFF);
+    int g30 = (int)((out_xr30 >> 8) & 0xFF);
+    int b30 = (int)(out_xr30 & 0xFF);
+    TEST_ASSERT(out_xr30 == out_ab30);
+    TEST_ASSERT(r30 > 200 && g30 > 130 && g30 < 200 && b30 > 40 && b30 < 120);
+
+    uint16_t gray16[4] = { 0x8000u, 0x8000u, 0x8000u, 0xFFFFu };
+    uint32_t out_rgb16 = 0, out_bgr16 = 0;
+    TEST_ASSERT(drmtap_convert_rgb16_lut(gray16, &out_rgb16, 1, 1, 8, 4, 0,
+                                         DRMTAP_EOTF_PQ, 1000, ch_lut) == 0);
+    TEST_ASSERT(drmtap_convert_rgb16_lut(gray16, &out_bgr16, 1, 1, 8, 4, 1,
+                                         DRMTAP_EOTF_PQ, 1000, ch_lut) == 0);
+    TEST_ASSERT(out_rgb16 == out_bgr16);
+    int r16 = (int)((out_rgb16 >> 16) & 0xFF);
+    int g16 = (int)((out_rgb16 >> 8) & 0xFF);
+    int b16 = (int)(out_rgb16 & 0xFF);
+    TEST_ASSERT(r16 > 200 && g16 > 130 && g16 < 200 && b16 > 40 && b16 < 120);
+    printf("  PASS: distinct per-channel LUT curves (AR30=%d,%d,%d RGB16=%d,%d,%d)\n",
+           r30, g30, b30, r16, g16, b16);
 }
 
 int main(void) {

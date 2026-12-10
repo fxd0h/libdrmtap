@@ -250,6 +250,11 @@ static void test_cursor_reply_is_extended_by_prefix(void) {
     CHECK(wire_cmd_valid(&c2), "CMD_GET_CURSOR2 is a declared command type");
     CHECK(CMD_GET_CURSOR2 != CMD_GET_CURSOR && CMD_GET_CURSOR2 != CMD_GRAB &&
           CMD_GET_CURSOR2 != CMD_QUIT, "CMD_GET_CURSOR2 does not collide");
+    helper_cmd_grab_t l2 = wire_cmd(CMD_GRAB_LAYERS2, 5);
+    CHECK(wire_cmd_valid(&l2), "CMD_GRAB_LAYERS2 is a declared command type");
+    CHECK(CMD_GRAB_LAYERS2 != CMD_GRAB_LAYERS && CMD_GRAB_LAYERS2 != CMD_GET_CURSOR2 &&
+          CMD_GRAB_LAYERS2 != CMD_GRAB && CMD_GRAB_LAYERS2 != CMD_QUIT,
+          "CMD_GRAB_LAYERS2 does not collide");
     CHECK(HELPER_PROTO_VERSION == 1u,
           "the protocol version did NOT move: compatibility comes from the new command");
 

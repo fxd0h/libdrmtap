@@ -128,6 +128,22 @@ typedef struct {
     uint32_t range_our[DRMTAP_KMS_ENUMS];
 } drmtap_kms_plane;
 
+/* Per-CRTC cache of color-pipeline property ids (GAMMA_LUT, DEGAMMA_LUT, CTM),
+ * looked up once per CRTC by drmtap_kms_read_crtc_gamma_lut() in layers_kms.h. */
+#define DRMTAP_CRTC_COLOR_SLOTS 8
+typedef struct {
+    uint32_t crtc_id;
+    int      probed;        /* 0 = empty/pending, 1 = probed */
+    uint32_t p_gamma_lut;   /* 0 = absent */
+    uint32_t p_degamma_lut; /* 0 = absent */
+    uint32_t p_ctm;         /* 0 = absent */
+} drmtap_crtc_color_slot;
+
+typedef struct {
+    drmtap_crtc_color_slot slots[DRMTAP_CRTC_COLOR_SLOTS];
+    uint32_t next_evict;
+} drmtap_crtc_color_cache;
+
 typedef struct {
     int state;                      /* 0 = not built, 1 = built, -1 = unusable */
     uint32_t count;
@@ -429,14 +445,17 @@ static inline void drmtap_layer_quad(const drmtap_layer *l, uint32_t w, uint32_t
  *   header (36 bytes)
  *     0  u32 magic "DTPK"        4  u16 version (1)     6  u16 header length (36)
  *     8  u32 total length       12  u16 layer count    14  u16 layer record length (128)
- *    16  u16 fd count           18  u16 flags (0)      20  u32 crtc width
+ *    16  u16 fd count           18  u16 flags          20  u32 crtc width
  *    24  u32 crtc height        28  u32 hdr eotf       32  u32 hdr max nits
+ *       flags: 0, or DRMTAP_PKT_FLAG_GAMMA_LUT (0x0001, requires hdr_eotf == 2)
  *   layer record (128 bytes), bottom to top
  *     0 plane_id   4 fb_id   8 fb_width  12 fb_height  16 format  20 num_planes
  *    24 u64 modifier         32 offsets[4]             48 pitches[4]
  *    64 u8 fd_index[4]       68 src_x  72 src_y  76 src_w  80 src_h
  *    84 i32 crtc_x  88 i32 crtc_y  92 crtc_w  96 crtc_h  100 zpos  104 alpha
  *   108 blend  112 rotation  116 color_encoding  120 color_range  124 flags
+ *   optional CRTC GAMMA_LUT trailer (384 bytes, only when DRMTAP_PKT_FLAG_GAMMA_LUT is set)
+ *     64 interleaved RGB16 entries (u16 r, g, b little-endian), applied before PQ EOTF.
  *
  * The decoder treats the bytes as hostile: every count, length, index and
  * rectangle is checked before anything is used, and it reads nothing outside
@@ -464,10 +483,11 @@ static inline int drmtap_gamma_lut_resample_u16x4(const uint16_t *src, size_t n_
     int non_identity = 0;
     uint64_t denom_src = (uint64_t)(n_entries - 1);
     for (size_t i = 0; i < n_entries; i++) {
-        int expected = (int)(((uint64_t)i * 65535ull + denom_src / 2) / denom_src);
+        uint32_t expected = (uint32_t)(((uint64_t)i * 65535ull + denom_src / 2) / denom_src);
         for (int ch = 0; ch < 3; ch++) {
-            int diff = (int)src[i * 4 + (size_t)ch] - expected;
-            if (diff > 256 || diff < -256) {
+            uint32_t actual = src[i * 4 + (size_t)ch];
+            uint32_t dist = actual > expected ? actual - expected : expected - actual;
+            if (dist > 256u) {
                 non_identity = 1;
                 break;
             }

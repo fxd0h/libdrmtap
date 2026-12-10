@@ -960,8 +960,10 @@ static uint64_t layers_now_ms(void) {
  * CMD_GRAB). The remaining bound for a peer that sends one command at a time and
  * never reads is the socket buffer. */
 #define LAYERS_BACKOFF_MS 2000
-static int layers_and_send(int sock, int drm_fd, uint32_t crtc_id) {
+static int layers_and_send(int sock, int drm_fd, uint32_t crtc_id, int with_gamma_lut) {
     static drmtap_kms_cache cache;   /* zero = not built; one device per helper */
+    static drmtap_crtc_color_cache color_cache;
+    static int logged_degamma_ctm = 0;
     static wire_backoff_t backoff[WIRE_BACKOFF_SLOTS];
     helper_layers_reply_t rep;
     drmtap_layer_set s;
@@ -1005,51 +1007,15 @@ static int layers_and_send(int sock, int drm_fd, uint32_t crtc_id) {
     }
     read_hdr_metadata(drm_fd, crtc_id, &s.hdr_eotf, &s.hdr_max_nits);
     s.has_gamma_lut = 0;
-    if (s.hdr_eotf == 2u) {
-        static uint32_t lut_crtc = 0, lut_blob = 0;
-        static uint8_t lut_valid = 0;
-        static uint16_t lut_cache[DRMTAP_GAMMA_LUT_N * 3];
-        drmModeObjectProperties *cprops = drmModeObjectGetProperties(
-            drm_fd, crtc_id, DRM_MODE_OBJECT_CRTC);
-        uint32_t blob_id = 0;
-        if (cprops) {
-            for (uint32_t p = 0; p < cprops->count_props; p++) {
-                drmModePropertyRes *prop = drmModeGetProperty(drm_fd, cprops->props[p]);
-                if (!prop) {
-                    continue;
-                }
-                if (strcmp(prop->name, "GAMMA_LUT") == 0) {
-                    blob_id = (uint32_t)cprops->prop_values[p];
-                    drmModeFreeProperty(prop);
-                    break;
-                }
-                drmModeFreeProperty(prop);
-            }
-            drmModeFreeObjectProperties(cprops);
-        }
-        if (blob_id == 0) {
-            lut_valid = 0;
-            lut_blob = 0;
-            lut_crtc = crtc_id;
-        } else if (blob_id != lut_blob || crtc_id != lut_crtc) {
-            lut_valid = 0;
-            lut_blob = 0;
-            lut_crtc = crtc_id;
-            drmModePropertyBlobRes *blob = drmModeGetPropertyBlob(drm_fd, blob_id);
-            if (blob) {
-                if (blob->data && blob->length >= 16u && (blob->length % 8u) == 0) {
-                    if (drmtap_gamma_lut_resample_u16x4((const uint16_t *)blob->data,
-                                                        blob->length / 8u, lut_cache)) {
-                        lut_valid = 1;
-                    }
-                    lut_blob = blob_id;
-                }
-                drmModeFreePropertyBlob(blob);
-            }
-        }
-        if (lut_valid) {
+    if (with_gamma_lut && s.hdr_eotf == 2u) {
+        int degamma_or_ctm = 0;
+        if (drmtap_kms_read_crtc_gamma_lut(drm_fd, &color_cache, crtc_id,
+                                           s.gamma_lut, &degamma_or_ctm)) {
             s.has_gamma_lut = 1;
-            memcpy(s.gamma_lut, lut_cache, sizeof(s.gamma_lut));
+        } else if (degamma_or_ctm && !logged_degamma_ctm) {
+            logged_degamma_ctm = 1;
+            fprintf(stderr, "drmtap-helper: CRTC %u has DEGAMMA_LUT or CTM set; "
+                    "skipping GAMMA_LUT pre-PQ correction (said once)\n", crtc_id);
         }
     }
     int len = drmtap_packet_encode(&s, buf, sizeof(buf));
@@ -1280,7 +1246,11 @@ int main(int argc, char *argv[]) {
                 break;
 
             case CMD_GRAB_LAYERS:
-                layers_and_send(sock, drm_fd, hcmd.crtc_id);
+                layers_and_send(sock, drm_fd, hcmd.crtc_id, 0);
+                break;
+
+            case CMD_GRAB_LAYERS2:
+                layers_and_send(sock, drm_fd, hcmd.crtc_id, 1);
                 break;
 
             case CMD_QUIT:

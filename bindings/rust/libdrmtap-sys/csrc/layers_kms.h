@@ -527,4 +527,120 @@ static inline int drmtap_kms_capture_layers(int fd, drmtap_kms_cache *c, uint32_
     return -EAGAIN;   /* not reached */
 }
 
+/* Read the CRTC's GAMMA_LUT blob for a PQ HDR scanout, caching the CRTC's
+ * color-pipeline property ids (GAMMA_LUT, DEGAMMA_LUT, CTM) per CRTC so steady
+ * frames cost one OBJ_GETPROPERTIES instead of walking drmModeGetProperty on
+ * every property. The blob itself is read fresh (never cached by blob_id, which
+ * the kernel can recycle after a blob is freed).
+ *
+ * Only applies GAMMA_LUT when DEGAMMA_LUT and CTM are both unset: if a
+ * compositor linearizes via DEGAMMA_LUT or applies gamut/night-light via CTM,
+ * feeding framebuffer values directly into GAMMA_LUT would be wrong. Sets
+ * *degamma_or_ctm = 1 in that case so the caller can log once.
+ * Returns 1 when `out` was populated with a non-identity LUT, 0 otherwise. */
+static inline int drmtap_kms_read_crtc_gamma_lut(int fd, drmtap_crtc_color_cache *cache,
+                                                 uint32_t crtc_id,
+                                                 uint16_t out[DRMTAP_GAMMA_LUT_N * 3],
+                                                 int *degamma_or_ctm) {
+    if (degamma_or_ctm) {
+        *degamma_or_ctm = 0;
+    }
+    if (fd < 0 || !cache || crtc_id == 0 || !out) {
+        return 0;
+    }
+
+    drmtap_crtc_color_slot *slot = NULL;
+    for (int i = 0; i < DRMTAP_CRTC_COLOR_SLOTS; i++) {
+        if (cache->slots[i].probed && cache->slots[i].crtc_id == crtc_id) {
+            slot = &cache->slots[i];
+            break;
+        }
+    }
+    if (slot && slot->p_gamma_lut == 0) {
+        return 0;
+    }
+
+    drmModeObjectProperties *props =
+        drmModeObjectGetProperties(fd, crtc_id, DRM_MODE_OBJECT_CRTC);
+    if (!props) {
+        return 0;
+    }
+
+    uint32_t gamma_blob = 0, degamma_blob = 0, ctm_blob = 0;
+    if (!slot) {
+        uint32_t p_gamma = 0, p_degamma = 0, p_ctm = 0;
+        int read_failed = 0;
+        for (uint32_t i = 0; i < props->count_props; i++) {
+            drmModePropertyRes *p = drmModeGetProperty(fd, props->props[i]);
+            if (!p) {
+                read_failed = 1;
+                continue;
+            }
+            if (strcmp(p->name, "GAMMA_LUT") == 0) {
+                p_gamma = props->props[i];
+                gamma_blob = (uint32_t)props->prop_values[i];
+            } else if (strcmp(p->name, "DEGAMMA_LUT") == 0) {
+                p_degamma = props->props[i];
+                degamma_blob = (uint32_t)props->prop_values[i];
+            } else if (strcmp(p->name, "CTM") == 0) {
+                p_ctm = props->props[i];
+                ctm_blob = (uint32_t)props->prop_values[i];
+            }
+            drmModeFreeProperty(p);
+        }
+        /* Keep lookup pending on a transient GetProperty failure so a missing id
+         * is not permanently latched as absent. */
+        if (!read_failed) {
+            int free_idx = -1;
+            for (int i = 0; i < DRMTAP_CRTC_COLOR_SLOTS; i++) {
+                if (!cache->slots[i].probed) {
+                    free_idx = i;
+                    break;
+                }
+            }
+            int idx = (free_idx >= 0) ? free_idx
+                                      : (int)(cache->next_evict++ % DRMTAP_CRTC_COLOR_SLOTS);
+            cache->slots[idx].crtc_id = crtc_id;
+            cache->slots[idx].probed = 1;
+            cache->slots[idx].p_gamma_lut = p_gamma;
+            cache->slots[idx].p_degamma_lut = p_degamma;
+            cache->slots[idx].p_ctm = p_ctm;
+        }
+    } else {
+        for (uint32_t i = 0; i < props->count_props; i++) {
+            uint32_t pid = props->props[i];
+            if (pid == slot->p_gamma_lut) {
+                gamma_blob = (uint32_t)props->prop_values[i];
+            } else if (slot->p_degamma_lut && pid == slot->p_degamma_lut) {
+                degamma_blob = (uint32_t)props->prop_values[i];
+            } else if (slot->p_ctm && pid == slot->p_ctm) {
+                ctm_blob = (uint32_t)props->prop_values[i];
+            }
+        }
+    }
+    drmModeFreeObjectProperties(props);
+
+    if (degamma_blob != 0 || ctm_blob != 0) {
+        if (degamma_or_ctm) {
+            *degamma_or_ctm = 1;
+        }
+        return 0;
+    }
+    if (gamma_blob == 0) {
+        return 0;
+    }
+
+    drmModePropertyBlobRes *blob = drmModeGetPropertyBlob(fd, gamma_blob);
+    if (!blob) {
+        return 0;
+    }
+    int ok = 0;
+    if (blob->data && blob->length >= 16u && (blob->length % 8u) == 0) {
+        ok = drmtap_gamma_lut_resample_u16x4((const uint16_t *)blob->data,
+                                             blob->length / 8u, out);
+    }
+    drmModeFreePropertyBlob(blob);
+    return ok;
+}
+
 #endif /* DRMTAP_LAYERS_KMS_H */

@@ -172,74 +172,30 @@ static uint32_t connector_crtc_atomic(int drm_fd, uint32_t connector_id) {
     return crtc;
 }
 
-/* Read CRTC GAMMA_LUT blob when the connector advertises PQ HDR: compositors
- * like KWin 6 render Gamma 2.2 into the scanout plane and program the CRTC
- * GAMMA_LUT with the PQ OETF. Cached by (crtc_id, blob_id) so steady frames
- * skip reading and resampling the kernel blob. */
+/* Read CRTC GAMMA_LUT blob when the connector advertises PQ HDR (and both
+ * DEGAMMA_LUT and CTM are unset). Property ids are cached per CRTC in
+ * ctx->crtc_color_cache; the blob itself is read fresh to avoid stale reuse. */
 static void read_crtc_gamma_lut(drmtap_ctx *ctx, uint32_t crtc_id) {
-    if (crtc_id == 0 || ctx->cur_hdr_eotf != DRMTAP_EOTF_PQ) {
-        ctx->cur_has_gamma_lut = 0;
-        ctx->cur_gamma_lut_blob_id = 0;
-        ctx->cur_gamma_lut_crtc_id = 0;
-        return;
-    }
-    drmModeObjectProperties *cprops = drmModeObjectGetProperties(
-        ctx->drm_fd, crtc_id, DRM_MODE_OBJECT_CRTC);
-    if (!cprops) {
-        ctx->cur_has_gamma_lut = 0;
-        ctx->cur_gamma_lut_blob_id = 0;
-        ctx->cur_gamma_lut_crtc_id = 0;
-        return;
-    }
-    uint32_t blob_id = 0;
-    for (uint32_t p = 0; p < cprops->count_props; p++) {
-        drmModePropertyRes *prop = drmModeGetProperty(ctx->drm_fd, cprops->props[p]);
-        if (!prop) {
-            continue;
-        }
-        if (strcmp(prop->name, "GAMMA_LUT") == 0) {
-            blob_id = (uint32_t)cprops->prop_values[p];
-            drmModeFreeProperty(prop);
-            break;
-        }
-        drmModeFreeProperty(prop);
-    }
-    drmModeFreeObjectProperties(cprops);
-
-    if (blob_id == 0) {
-        ctx->cur_has_gamma_lut = 0;
-        ctx->cur_gamma_lut_blob_id = 0;
-        ctx->cur_gamma_lut_crtc_id = crtc_id;
-        return;
-    }
-    if (blob_id == ctx->cur_gamma_lut_blob_id && crtc_id == ctx->cur_gamma_lut_crtc_id) {
-        return;
-    }
     ctx->cur_has_gamma_lut = 0;
-    ctx->cur_gamma_lut_blob_id = 0;
-    ctx->cur_gamma_lut_crtc_id = crtc_id;
-    drmModePropertyBlobRes *blob = drmModeGetPropertyBlob(ctx->drm_fd, blob_id);
-    if (!blob) {
+    if (crtc_id == 0 || ctx->cur_hdr_eotf != DRMTAP_EOTF_PQ) {
         return;
     }
-    if (blob->data && blob->length >= 16u && (blob->length % 8u) == 0) {
-        size_t n_entries = blob->length / 8u;
-        if (drmtap_gamma_lut_resample_u16x4((const uint16_t *)blob->data,
-                                            n_entries, ctx->cur_gamma_lut)) {
-            ctx->cur_has_gamma_lut = 1;
-            drmtap_debug_log(ctx, "direct: CRTC %u GAMMA_LUT blob=%u (%zu entries -> %u)",
-                             crtc_id, blob_id, n_entries, DRMTAP_GAMMA_LUT_N);
-        }
-        ctx->cur_gamma_lut_blob_id = blob_id;
+    int degamma_or_ctm = 0;
+    if (drmtap_kms_read_crtc_gamma_lut(ctx->drm_fd, &ctx->crtc_color_cache, crtc_id,
+                                       ctx->cur_gamma_lut, &degamma_or_ctm)) {
+        ctx->cur_has_gamma_lut = 1;
+    } else if (degamma_or_ctm && !ctx->logged_crtc_color_pipeline) {
+        ctx->logged_crtc_color_pipeline = 1;
+        drmtap_debug_log(ctx, "direct: CRTC %u has DEGAMMA_LUT or CTM set; skipping "
+                         "GAMMA_LUT pre-PQ correction (said once per context)", crtc_id);
     }
-    drmModeFreePropertyBlob(blob);
 }
 
 static void read_hdr_metadata_direct(drmtap_ctx *ctx, uint32_t crtc_id) {
     ctx->cur_hdr_eotf = 0;
     ctx->cur_hdr_max_nits = 0;
+    ctx->cur_has_gamma_lut = 0;
     if (crtc_id == 0) {
-        ctx->cur_has_gamma_lut = 0;
         return;
     }
     drmModeRes *res = drmModeGetResources(ctx->drm_fd);
@@ -1347,8 +1303,6 @@ static int helper_layers(drmtap_ctx *ctx, drmtap_layer_set *s) {
     }
     ctx->cur_hdr_eotf = s->hdr_eotf;
     ctx->cur_hdr_max_nits = s->hdr_max_nits;
-    ctx->cur_gamma_lut_blob_id = 0;
-    ctx->cur_gamma_lut_crtc_id = 0;
     ctx->cur_has_gamma_lut = s->has_gamma_lut;
     if (s->has_gamma_lut) {
         memcpy(ctx->cur_gamma_lut, s->gamma_lut, sizeof(ctx->cur_gamma_lut));
@@ -1913,9 +1867,12 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
         frame->format = hresult.wire.format;
         frame->modifier = hresult.wire.modifier;
         frame->fb_id = hresult.wire.fb_id;
-        /* HDR transfer the helper read from the connector — drives tone-mapping. */
+        /* HDR transfer the helper read from the connector — drives tone-mapping.
+         * CMD_GRAB does not carry a CRTC GAMMA_LUT on the wire; always refresh
+         * (and clear any stale LUT) from our own DRM fd (unprivileged KMS read). */
         ctx->cur_hdr_eotf = hresult.wire.hdr_eotf;
         ctx->cur_hdr_max_nits = hresult.wire.hdr_max_nits;
+        read_crtc_gamma_lut(ctx, ctx->crtc_id);
 
         /* The helper validates its own geometry, but it sends it over the wire —
          * re-check before we mmap/size anything from those values. BOTH checks are
@@ -2885,9 +2842,7 @@ static int drmtap_grab_mapped_fast_impl(drmtap_ctx *ctx, drmtap_frame_info *fram
     drmtap_layer_set ls;
     int nl = read_layers(ctx, &ls);
     if (nl > 1) {
-        if (!ctx->fast_initialized) {
-            read_hdr_for_current_crtc(ctx);
-        }
+        read_hdr_for_current_crtc(ctx);
         /* The previous fast frame is superseded: close its CPU-access window. */
         fast_sync_close(ctx);
         int r = grab_composed(ctx, frame, 0);
@@ -2924,9 +2879,7 @@ static int drmtap_grab_mapped_fast_impl(drmtap_ctx *ctx, drmtap_frame_info *fram
         if (drmtap_kms_crtc_size(ctx->drm_fd, ctx->crtc_id, &cw, &ch) == 0 &&
             !drmtap_layer_is_screen(&ls.layers[0], cw, ch) &&
             one_layer_should_compose(ctx, &ls.layers[0], ctx->crtc_id, cw, ch)) {
-            if (!ctx->fast_initialized) {
-                read_hdr_for_current_crtc(ctx);
-            }
+            read_hdr_for_current_crtc(ctx);
             fast_sync_close(ctx);
             int r = grab_composed(ctx, frame, 0);
             one_layer_composed(ctx, &ls.layers[0], ctx->crtc_id, cw, ch, r);
@@ -2951,8 +2904,8 @@ static int drmtap_grab_mapped_fast_impl(drmtap_ctx *ctx, drmtap_frame_info *fram
                 ctx->sw_override_on = 1;
             }
         }
+        read_hdr_for_current_crtc(ctx);
         if (!ctx->fast_initialized) {
-            read_hdr_for_current_crtc(ctx);
             for (int i = 0; i < DRMTAP_FAST_SLOTS; i++) {
                 memset(&ctx->fast_slots[i], 0, sizeof(ctx->fast_slots[i]));
                 ctx->fast_slots[i].prime_fd = -1;
@@ -2980,7 +2933,6 @@ static int drmtap_grab_mapped_fast_impl(drmtap_ctx *ctx, drmtap_frame_info *fram
         /* Step 1: Find plane on first call only */
         if (!ctx->fast_initialized) {
             ctx->fast_plane_id = find_primary_plane(ctx);
-            read_hdr_for_current_crtc(ctx);
             if (ctx->fast_plane_id == 0) {
                 drmtap_set_error(ctx, "No active plane found for capture");
                 return -ENODEV;
@@ -2994,6 +2946,7 @@ static int drmtap_grab_mapped_fast_impl(drmtap_ctx *ctx, drmtap_frame_info *fram
             ctx->fast_initialized = 1;
             drmtap_debug_log(ctx, "fast2: initialized plane=%u", ctx->fast_plane_id);
         }
+        read_hdr_for_current_crtc(ctx);
 
         /* Step 2: Refresh fb_id (cheap ioctl, ~0.05ms) */
         drmModePlane *plane = drmModeGetPlane(ctx->drm_fd, ctx->fast_plane_id);
@@ -3474,10 +3427,6 @@ static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc 
     }
     ctx->cur_hdr_eotf = desc->hdr_eotf;
     ctx->cur_hdr_max_nits = desc->hdr_max_nits;
-    /* Invalidate direct CRTC cache so a subsequent direct grab on the same KMS
-     * context re-reads the CRTC GAMMA_LUT instead of hitting a stale cache key. */
-    ctx->cur_gamma_lut_blob_id = 0;
-    ctx->cur_gamma_lut_crtc_id = 0;
     ctx->cur_has_gamma_lut = (has_gamma_lut && gamma_lut) ? 1u : 0u;
     if (ctx->cur_has_gamma_lut) {
         memcpy(ctx->cur_gamma_lut, gamma_lut, sizeof(ctx->cur_gamma_lut));
@@ -4003,8 +3952,6 @@ static int drmtap_convert_packet_impl(drmtap_ctx *ctx, const void *bytes, size_t
     }
     ctx->cur_hdr_eotf = s.hdr_eotf;
     ctx->cur_hdr_max_nits = s.hdr_max_nits;
-    ctx->cur_gamma_lut_blob_id = 0;
-    ctx->cur_gamma_lut_crtc_id = 0;
     ctx->cur_has_gamma_lut = s.has_gamma_lut;
     if (s.has_gamma_lut) {
         memcpy(ctx->cur_gamma_lut, s.gamma_lut, sizeof(ctx->cur_gamma_lut));
