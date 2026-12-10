@@ -94,6 +94,11 @@ typedef struct {
     drmtap_layer layers[DRMTAP_MAX_LAYERS];
     uint32_t lit;                   /* lit non-cursor planes seen, may exceed count */
     uint32_t hdr_eotf, hdr_max_nits;
+    /* Optional CRTC GAMMA_LUT resampled to DRMTAP_GAMMA_LUT_N RGB16 entries when
+     * hdr_eotf == PQ (e.g. KWin 6 renders Gamma 2.2 into the scanout plane and
+     * applies the PQ OETF in the CRTC GAMMA_LUT). Interleaved [R,G,B] per entry. */
+    uint8_t  has_gamma_lut;
+    uint16_t gamma_lut[64 * 3];
     uint32_t nfds;
     int      fds[DRMTAP_LAYERS_MAX_FDS];
 } drmtap_layer_set;
@@ -261,6 +266,14 @@ static inline uint64_t drmtap_layers_key(const drmtap_layer_set *s) {
     DRMTAP_KEY_MIX(s->crtc_w);
     DRMTAP_KEY_MIX(s->crtc_h);
     DRMTAP_KEY_MIX(s->count);
+    DRMTAP_KEY_MIX(s->hdr_eotf);
+    DRMTAP_KEY_MIX(s->hdr_max_nits);
+    DRMTAP_KEY_MIX(s->has_gamma_lut);
+    if (s->has_gamma_lut) {
+        for (uint32_t i = 0; i < 64u * 3u; i++) {
+            DRMTAP_KEY_MIX(s->gamma_lut[i]);
+        }
+    }
     for (uint32_t i = 0; i < s->count; i++) {
         const drmtap_layer *l = &s->layers[i];
         DRMTAP_KEY_MIX(l->plane_id);
@@ -434,8 +447,53 @@ static inline void drmtap_layer_quad(const drmtap_layer *l, uint32_t w, uint32_t
 #define DRMTAP_PKT_VERSION     1u
 #define DRMTAP_PKT_HDR_LEN     36u
 #define DRMTAP_PKT_LAYER_LEN   128u
-#define DRMTAP_PKT_MAX_LEN     (DRMTAP_PKT_HDR_LEN + DRMTAP_MAX_LAYERS * DRMTAP_PKT_LAYER_LEN)
+#define DRMTAP_GAMMA_LUT_N     64u
+#define DRMTAP_PKT_FLAG_GAMMA_LUT 0x0001u   /* 384-byte RGB16 CRTC GAMMA_LUT trailer */
+#define DRMTAP_PKT_LUT_BYTES   (DRMTAP_GAMMA_LUT_N * 3u * 2u)
+#define DRMTAP_PKT_MAX_LEN     (DRMTAP_PKT_HDR_LEN + DRMTAP_MAX_LAYERS * DRMTAP_PKT_LAYER_LEN + DRMTAP_PKT_LUT_BYTES)
 #define DRMTAP_PKT_NO_FD       0xffu
+
+/* Resample a DRM CRTC GAMMA_LUT blob (n_entries of {u16 r, g, b, reserved})
+ * into DRMTAP_GAMMA_LUT_N interleaved RGB16 entries. Returns 1 when the LUT is
+ * valid and meaningfully non-identity, 0 when absent/malformed/identity. */
+static inline int drmtap_gamma_lut_resample_u16x4(const uint16_t *src, size_t n_entries,
+                                                  uint16_t out[DRMTAP_GAMMA_LUT_N * 3]) {
+    if (!src || !out || n_entries < 2 || n_entries > 65536u) {
+        return 0;
+    }
+    int non_identity = 0;
+    uint64_t denom_src = (uint64_t)(n_entries - 1);
+    for (size_t i = 0; i < n_entries; i++) {
+        int expected = (int)(((uint64_t)i * 65535ull + denom_src / 2) / denom_src);
+        for (int ch = 0; ch < 3; ch++) {
+            int diff = (int)src[i * 4 + (size_t)ch] - expected;
+            if (diff > 256 || diff < -256) {
+                non_identity = 1;
+                break;
+            }
+        }
+        if (non_identity) {
+            break;
+        }
+    }
+    if (!non_identity) {
+        return 0;
+    }
+    uint64_t den = (uint64_t)(DRMTAP_GAMMA_LUT_N - 1);
+    for (uint32_t k = 0; k < DRMTAP_GAMMA_LUT_N; k++) {
+        uint64_t num = (uint64_t)k * denom_src;
+        size_t i0 = (size_t)(num / den);
+        uint64_t rem = num % den;
+        size_t i1 = (i0 + 1 < n_entries) ? (i0 + 1) : i0;
+        for (int ch = 0; ch < 3; ch++) {
+            uint64_t v0 = src[i0 * 4 + (size_t)ch];
+            uint64_t v1 = src[i1 * 4 + (size_t)ch];
+            uint64_t v = (v0 * (den - rem) + v1 * rem + den / 2) / den;
+            out[k * 3u + (uint32_t)ch] = (uint16_t)(v > 65535ull ? 65535u : v);
+        }
+    }
+    return 1;
+}
 
 static inline void drmtap_pkt_put16(uint8_t *p, uint32_t v) {
     p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8);
@@ -473,7 +531,9 @@ static inline int drmtap_packet_encode(const drmtap_layer_set *s, uint8_t *buf, 
             return -EINVAL;
         }
     }
-    size_t len = DRMTAP_PKT_HDR_LEN + (size_t)s->count * DRMTAP_PKT_LAYER_LEN;
+    int with_lut = (s->has_gamma_lut != 0 && s->hdr_eotf == 2u);
+    size_t len = DRMTAP_PKT_HDR_LEN + (size_t)s->count * DRMTAP_PKT_LAYER_LEN +
+                 (with_lut ? DRMTAP_PKT_LUT_BYTES : 0u);
     if (cap < len) {
         return -ENOSPC;
     }
@@ -485,7 +545,7 @@ static inline int drmtap_packet_encode(const drmtap_layer_set *s, uint8_t *buf, 
     drmtap_pkt_put16(buf + 12, s->count);
     drmtap_pkt_put16(buf + 14, DRMTAP_PKT_LAYER_LEN);
     drmtap_pkt_put16(buf + 16, s->nfds);
-    drmtap_pkt_put16(buf + 18, 0);
+    drmtap_pkt_put16(buf + 18, with_lut ? DRMTAP_PKT_FLAG_GAMMA_LUT : 0u);
     drmtap_pkt_put32(buf + 20, s->crtc_w);
     drmtap_pkt_put32(buf + 24, s->crtc_h);
     drmtap_pkt_put32(buf + 28, s->hdr_eotf);
@@ -520,6 +580,12 @@ static inline int drmtap_packet_encode(const drmtap_layer_set *s, uint8_t *buf, 
         drmtap_pkt_put32(r + 116, l->color_encoding);
         drmtap_pkt_put32(r + 120, l->color_range);
         drmtap_pkt_put32(r + 124, l->flags);
+    }
+    if (with_lut) {
+        uint8_t *t = buf + DRMTAP_PKT_HDR_LEN + (size_t)s->count * DRMTAP_PKT_LAYER_LEN;
+        for (uint32_t i = 0; i < DRMTAP_GAMMA_LUT_N * 3u; i++) {
+            drmtap_pkt_put16(t + (size_t)i * 2u, s->gamma_lut[i]);
+        }
     }
     return (int)len;
 }
@@ -599,10 +665,15 @@ static inline int drmtap_packet_decode(const uint8_t *buf, size_t len, size_t nf
     uint32_t rlen = drmtap_pkt_get16(buf + 14);
     uint32_t pfds = drmtap_pkt_get16(buf + 16);
     uint32_t flags = drmtap_pkt_get16(buf + 18);
-    if (hlen != DRMTAP_PKT_HDR_LEN || rlen != DRMTAP_PKT_LAYER_LEN || flags != 0 ||
+    if (flags & ~DRMTAP_PKT_FLAG_GAMMA_LUT) {
+        return -EINVAL;
+    }
+    int with_lut = (flags & DRMTAP_PKT_FLAG_GAMMA_LUT) != 0;
+    size_t want_len = DRMTAP_PKT_HDR_LEN + (size_t)count * DRMTAP_PKT_LAYER_LEN +
+                      (with_lut ? DRMTAP_PKT_LUT_BYTES : 0u);
+    if (hlen != DRMTAP_PKT_HDR_LEN || rlen != DRMTAP_PKT_LAYER_LEN ||
         count == 0 || count > DRMTAP_MAX_LAYERS ||
-        (size_t)total != len ||
-        (size_t)total != DRMTAP_PKT_HDR_LEN + (size_t)count * DRMTAP_PKT_LAYER_LEN ||
+        (size_t)total != len || (size_t)total != want_len ||
         pfds == 0 || pfds > DRMTAP_LAYERS_MAX_FDS || (size_t)pfds != nfds) {
         return -EINVAL;
     }
@@ -613,6 +684,16 @@ static inline int drmtap_packet_decode(const uint8_t *buf, size_t len, size_t nf
     s->crtc_h = drmtap_pkt_get32(buf + 24);
     s->hdr_eotf = drmtap_pkt_get32(buf + 28);
     s->hdr_max_nits = drmtap_pkt_get32(buf + 32);
+    if (with_lut && s->hdr_eotf != 2u) {
+        return -EINVAL;
+    }
+    if (with_lut) {
+        const uint8_t *t = buf + DRMTAP_PKT_HDR_LEN + (size_t)count * DRMTAP_PKT_LAYER_LEN;
+        s->has_gamma_lut = 1;
+        for (uint32_t i = 0; i < DRMTAP_GAMMA_LUT_N * 3u; i++) {
+            s->gamma_lut[i] = (uint16_t)drmtap_pkt_get16(t + (size_t)i * 2u);
+        }
+    }
     if (s->crtc_w == 0 || s->crtc_h == 0 ||
         s->crtc_w > DRMTAP_LAYER_MAX_DIM || s->crtc_h > DRMTAP_LAYER_MAX_DIM) {
         return -EINVAL;

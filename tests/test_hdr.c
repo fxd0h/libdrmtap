@@ -162,10 +162,57 @@ static void test_rgb16(void) {
     printf("  PASS: rgb16/rgb16f HDR tone-map + SDR reduce + channel order\n");
 }
 
+static void test_gamma_lut(void) {
+    /* Build a KWin-style 1024-entry CRTC GAMMA_LUT: Gamma 2.2 -> PQ OETF at 418 nits. */
+    uint16_t raw_lut[1024 * 4];
+    uint16_t id_lut[1024 * 4];
+    for (int i = 0; i < 1024; i++) {
+        double x = (double)i / 1023.0;
+        uint16_t id_v = (uint16_t)(x * 65535.0 + 0.5);
+        id_lut[i * 4 + 0] = id_v;
+        id_lut[i * 4 + 1] = id_v;
+        id_lut[i * 4 + 2] = id_v;
+        id_lut[i * 4 + 3] = 0;
+
+        double pq = pq_inverse(pow(x, 2.2) * 418.0);
+        uint16_t pq_v = (uint16_t)(pq * 65535.0 + 0.5);
+        raw_lut[i * 4 + 0] = pq_v;
+        raw_lut[i * 4 + 1] = pq_v;
+        raw_lut[i * 4 + 2] = pq_v;
+        raw_lut[i * 4 + 3] = 0;
+    }
+
+    uint16_t resampled[DRMTAP_GAMMA_LUT_N * 3];
+    /* Identity LUT must be rejected so steady SDR/direct-PQ frames carry no trailer. */
+    TEST_ASSERT(drmtap_gamma_lut_resample_u16x4(id_lut, 1024, resampled) == 0);
+    TEST_ASSERT(drmtap_gamma_lut_resample_u16x4(raw_lut, 1024, resampled) == 1);
+
+    /* Soft coral in KWin Gamma-2.2 BT.2020 (0.72, 0.45, 0.35) packed as AB30. */
+    uint32_t ri = (uint32_t)(0.72 * 1023.0 + 0.5);
+    uint32_t gi = (uint32_t)(0.45 * 1023.0 + 0.5);
+    uint32_t bi = (uint32_t)(0.35 * 1023.0 + 0.5);
+    uint32_t ab30 = (3u << 30) | (bi << 20) | (gi << 10) | ri;
+
+    uint32_t out_bug = 0, out_fix = 0;
+    TEST_ASSERT(drmtap_tonemap_hdr10_lut(&ab30, &out_bug, 1, 1, 4, 4, 0x30334241u, 391, NULL) == 0);
+    TEST_ASSERT(drmtap_tonemap_hdr10_lut(&ab30, &out_fix, 1, 1, 4, 4, 0x30334241u, 391, resampled) == 0);
+    int g_bug = (int)((out_bug >> 8) & 0xFF);
+    int g_fix = (int)((out_fix >> 8) & 0xFF);
+    int b_fix = (int)(out_fix & 0xFF);
+    /* Without GAMMA_LUT, feeding Gamma 2.2 directly to pq_eotf crushes G to 0.
+     * With GAMMA_LUT applied before pq_eotf, soft coral stays pastel (~252,143,116). */
+    TEST_ASSERT(g_bug < 10);
+    TEST_ASSERT(g_fix >= 135 && g_fix <= 150);
+    TEST_ASSERT(b_fix >= 108 && b_fix <= 124);
+    printf("  PASS: CRTC GAMMA_LUT resample + HDR10 pre-PQ application (coral G %d -> %d)\n",
+           g_bug, g_fix);
+}
+
 int main(void) {
     printf("Running HDR tone-map tests...\n");
     test_curve();
     test_rgb16();
+    test_gamma_lut();
     test_unsupported();
     printf("All HDR tests passed!\n");
     return 0;

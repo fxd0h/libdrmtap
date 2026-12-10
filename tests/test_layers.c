@@ -292,6 +292,28 @@ static void test_packet_roundtrip(void) {
     s.count = 0;
     check(drmtap_packet_encode(&s, buf, sizeof(buf)) == -EINVAL, "encode refuses an empty set");
     check(DRMTAP_PKT_MAX_LEN <= DRMTAP_PACKET_MAX_BYTES, "a full packet fits drmtap_packet");
+
+    /* Packet round-trip with CRTC GAMMA_LUT trailer (HDR PQ). */
+    s = sample_set();
+    s.has_gamma_lut = 1;
+    for (uint32_t i = 0; i < DRMTAP_GAMMA_LUT_N * 3u; i++) {
+        s.gamma_lut[i] = (uint16_t)((i * 313u) & 0xffffu);
+    }
+    int llen = drmtap_packet_encode(&s, buf, sizeof(buf));
+    check(llen == (int)(DRMTAP_PKT_HDR_LEN + 2 * DRMTAP_PKT_LAYER_LEN + DRMTAP_PKT_LUT_BYTES),
+          "two layers + GAMMA_LUT encode to 676 bytes");
+    check(drmtap_packet_decode(buf, (size_t)llen, 2, &d) == 0 && d.has_gamma_lut == 1 &&
+          memcmp(s.gamma_lut, d.gamma_lut, sizeof(s.gamma_lut)) == 0,
+          "GAMMA_LUT trailer survives packet round trip");
+    /* GAMMA_LUT flag with SDR hdr_eotf must be rejected. */
+    drmtap_pkt_put32(buf + 28, 0);
+    check(drmtap_packet_decode(buf, (size_t)llen, 2, &d) == -EINVAL,
+          "rejects GAMMA_LUT flag when hdr_eotf != PQ");
+    /* Unknown flag bit (0x0002) must still be rejected. */
+    drmtap_pkt_put32(buf + 28, 2);
+    buf[18] = 2;
+    check(drmtap_packet_decode(buf, (size_t)llen, 2, &d) == -EINVAL,
+          "rejects unknown flag bit alongside GAMMA_LUT");
 }
 
 typedef void (*mutate_fn)(uint8_t *b, size_t *len, size_t *nfds);

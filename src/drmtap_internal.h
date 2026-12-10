@@ -229,6 +229,13 @@ struct drmtap_ctx {
     int      rot_prop_state;
     uint32_t cur_hdr_eotf;     /* DRMTAP_EOTF_* */
     uint32_t cur_hdr_max_nits; /* peak luminance, 0 = unknown */
+    /* Cached CRTC GAMMA_LUT for HDR (PQ) scanouts: KWin 6 renders Gamma 2.2
+     * into the plane and applies the PQ OETF in the CRTC GAMMA_LUT. Keyed by
+     * (crtc_id, blob_id) so steady frames skip reading the kernel blob. */
+    uint32_t cur_gamma_lut_crtc_id;
+    uint32_t cur_gamma_lut_blob_id;
+    uint8_t  cur_has_gamma_lut;
+    uint16_t cur_gamma_lut[DRMTAP_GAMMA_LUT_N * 3];
 
     /* ── Multi-plane scanout (0.6.0) ── */
     /* Plane property ids of this device, looked up once (layers_kms.h). */
@@ -471,6 +478,19 @@ int drmtap_convert_rgb16(const void *src, void *dst,
                          uint32_t width, uint32_t height,
                          uint32_t src_stride, uint32_t dst_stride,
                          int bgr, uint32_t eotf, uint32_t max_nits);
+
+/* Internal variants of HDR10 / RGB16 tone-mapping that optionally apply a
+ * DRMTAP_GAMMA_LUT_N RGB16 CRTC GAMMA_LUT before PQ decoding (NULL = none). */
+int drmtap_tonemap_hdr10_lut(const void *src, void *dst,
+                             uint32_t width, uint32_t height,
+                             uint32_t src_stride, uint32_t dst_stride,
+                             uint32_t src_format, uint32_t max_nits,
+                             const uint16_t *gamma_lut);
+int drmtap_convert_rgb16_lut(const void *src, void *dst,
+                             uint32_t width, uint32_t height,
+                             uint32_t src_stride, uint32_t dst_stride,
+                             int bgr, uint32_t eotf, uint32_t max_nits,
+                             const uint16_t *gamma_lut);
 
 /* Reduce a half-float (FP16) scanout -- XRGB16161616F ('XR4H') and its BGR/alpha
  * siblings, 8 bytes/pixel -- to 8-bit XRGB8888. FP16 carries linear light, decoded
