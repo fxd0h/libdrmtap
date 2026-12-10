@@ -569,12 +569,13 @@ static inline int drmtap_kms_read_crtc_gamma_lut(int fd, drmtap_crtc_color_cache
     uint32_t gamma_blob = 0, degamma_blob = 0, ctm_blob = 0;
     if (!slot) {
         uint32_t p_gamma = 0, p_degamma = 0, p_ctm = 0;
-        int read_failed = 0;
         for (uint32_t i = 0; i < props->count_props; i++) {
             drmModePropertyRes *p = drmModeGetProperty(fd, props->props[i]);
             if (!p) {
-                read_failed = 1;
-                continue;
+                /* Incomplete probe: fail closed because DEGAMMA_LUT/CTM state
+                 * is unknown, leaving the CRTC unprobed to retry next frame. */
+                drmModeFreeObjectProperties(props);
+                return 0;
             }
             if (strcmp(p->name, "GAMMA_LUT") == 0) {
                 p_gamma = props->props[i];
@@ -588,24 +589,20 @@ static inline int drmtap_kms_read_crtc_gamma_lut(int fd, drmtap_crtc_color_cache
             }
             drmModeFreeProperty(p);
         }
-        /* Keep lookup pending on a transient GetProperty failure so a missing id
-         * is not permanently latched as absent. */
-        if (!read_failed) {
-            int free_idx = -1;
-            for (int i = 0; i < DRMTAP_CRTC_COLOR_SLOTS; i++) {
-                if (!cache->slots[i].probed) {
-                    free_idx = i;
-                    break;
-                }
+        int free_idx = -1;
+        for (int i = 0; i < DRMTAP_CRTC_COLOR_SLOTS; i++) {
+            if (!cache->slots[i].probed) {
+                free_idx = i;
+                break;
             }
-            int idx = (free_idx >= 0) ? free_idx
-                                      : (int)(cache->next_evict++ % DRMTAP_CRTC_COLOR_SLOTS);
-            cache->slots[idx].crtc_id = crtc_id;
-            cache->slots[idx].probed = 1;
-            cache->slots[idx].p_gamma_lut = p_gamma;
-            cache->slots[idx].p_degamma_lut = p_degamma;
-            cache->slots[idx].p_ctm = p_ctm;
         }
+        int idx = (free_idx >= 0) ? free_idx
+                                  : (int)(cache->next_evict++ % DRMTAP_CRTC_COLOR_SLOTS);
+        cache->slots[idx].crtc_id = crtc_id;
+        cache->slots[idx].probed = 1;
+        cache->slots[idx].p_gamma_lut = p_gamma;
+        cache->slots[idx].p_degamma_lut = p_degamma;
+        cache->slots[idx].p_ctm = p_ctm;
     } else {
         for (uint32_t i = 0; i < props->count_props; i++) {
             uint32_t pid = props->props[i];
