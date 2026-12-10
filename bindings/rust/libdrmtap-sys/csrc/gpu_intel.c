@@ -138,7 +138,6 @@ int drmtap_gpu_intel_process(drmtap_ctx *ctx, void *data,
  * GTT mapping cannot be used. */
 int drmtap_intel_gtt_map_if_swizzled(drmtap_ctx *ctx, int drm_fd, uint32_t handle,
                                      size_t len, void **out, size_t *map_len) {
-    static int no_tiling_logged;
     *out = NULL;
     *map_len = 0;
     if (drm_fd < 0 || handle == 0 || len == 0) {
@@ -148,6 +147,7 @@ int drmtap_intel_gtt_map_if_swizzled(drmtap_ctx *ctx, int drm_fd, uint32_t handl
     memset(&gt, 0, sizeof(gt));
     gt.handle = handle;
     if (drmIoctl(drm_fd, DRM_IOCTL_I915_GEM_GET_TILING, &gt) != 0) {
+        static int no_tiling_logged;
         if (!no_tiling_logged) {
             no_tiling_logged = 1;
             drmtap_debug_log(ctx, "intel: GET_TILING unsupported (%s), no swizzle check",
@@ -197,7 +197,11 @@ int drmtap_intel_gtt_map_if_swizzled(drmtap_ctx *ctx, int drm_fd, uint32_t handl
     sd.handle = handle;
     sd.read_domains = I915_GEM_DOMAIN_GTT;
     if (drmIoctl(drm_fd, DRM_IOCTL_I915_GEM_SET_DOMAIN, &sd) != 0) {
-        drmtap_debug_log(ctx, "intel: SET_DOMAIN(GTT) failed: %s", strerror(errno));
+        int e = errno;
+        munmap(p, len);
+        drmtap_set_error(ctx, "intel: SET_DOMAIN(GTT) on a bit-6 swizzled scanout failed: %s",
+                         strerror(e));
+        return e ? -e : -EIO;
     }
     *out = p;
     *map_len = len;

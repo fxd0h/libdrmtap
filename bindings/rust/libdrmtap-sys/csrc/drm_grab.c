@@ -2137,7 +2137,10 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
             }
             int pr = gpu_auto_process(ctx, mapped, frame, 0);
             if (gtt_linear) {
-                frame->modifier = real_mod;
+                /* The pixels are linear; the modifier stays LINEAR on success. */
+                if (pr != 0) {
+                    frame->modifier = real_mod;
+                }
                 frame->dma_buf_fd = prime_fd;
             }
             if (pr != 0) {
@@ -3577,7 +3580,22 @@ static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc 
         int ifd = node ? open(node, O_RDWR | O_CLOEXEC) : -1;
         free(node);
         uint32_t imp = 0;
-        if (ifd >= 0 && drmPrimeFDToHandle(ifd, desc->dma_buf_fd, &imp) == 0) {
+        if (ifd < 0 || drmPrimeFDToHandle(ifd, desc->dma_buf_fd, &imp) != 0) {
+            /* Without the import there is no swizzle answer, and a CPU detile of a
+             * swizzled buffer is garbage: refuse a tiled one, a linear one is fine. */
+            if (desc->modifier != DRM_FORMAT_MOD_LINEAR &&
+                desc->modifier != DRM_FORMAT_MOD_INVALID) {
+                int e = errno;
+                if (ifd >= 0) {
+                    close(ifd);
+                }
+                dmabuf_sync_end(desc->dma_buf_fd);
+                drmtap_set_error(ctx, "convert: cannot import the tiled dma-buf to check "
+                                 "its bit-6 swizzle (%s); refusing a CPU detile",
+                                 strerror(e));
+                return e ? -e : -EIO;
+            }
+        } else {
             int gr = drmtap_intel_gtt_map_if_swizzled(ctx, ifd, imp,
                                                       (size_t)desc->offsets[0] + map_size,
                                                       &gtt_base, &gtt_len);
@@ -3613,7 +3631,9 @@ static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc 
         frame->modifier = DRM_FORMAT_MOD_LINEAR;   /* the fence already detiled it */
     }
     ret = gpu_auto_process(ctx, mapped, frame, 0);
-    frame->modifier = real_mod;
+    if (!gtt_base || ret != 0) {
+        frame->modifier = real_mod;   /* a GTT read is linear, and the output says so */
+    }
     frame->dma_buf_fd = desc->dma_buf_fd;
 
     if (ret == 0 && frame->data == mapped) {
