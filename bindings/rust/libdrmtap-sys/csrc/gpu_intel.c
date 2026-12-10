@@ -32,6 +32,13 @@
 #include <stdlib.h>
 #include <errno.h>
 #include <stdint.h>
+#include <sys/mman.h>
+#include <xf86drm.h>
+/* i915_drm.h has a zero-size array further down, which -Wpedantic rejects. */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wpedantic"
+#include <i915_drm.h>
+#pragma GCC diagnostic pop
 
 #include "drmtap_internal.h"
 #include "drmtap.h"  /* for drmtap_deswizzle */
@@ -114,4 +121,85 @@ int drmtap_gpu_intel_process(drmtap_ctx *ctx, void *data,
     drmtap_set_error(ctx, "intel: modifier 0x%lx needs a GPU detile -- failing closed",
                      (unsigned long)modifier);
     return -ENOTSUP;
+}
+
+/* On i915 up to gen7 the memory controller can swap address bit 6 of a tiled
+ * buffer depending on how the memory channels are populated. On gen3/gen4 with
+ * unequal channels ("L-shaped" memory) the swap differs page by page, so the
+ * kernel reports it as none and only phys_swizzle_mode says unknown (see
+ * detect_bit_6_swizzle in the kernel's intel_ggtt_fencing.c). The CPU detile
+ * does not undo the swap, so its output is garbage with no error. A GTT mapping
+ * reads through a fence, which detiles and unswizzles in hardware, so the bytes
+ * come out linear.
+ *
+ * Returns 1 with *out mapped (linear, munmap(*out, *map_len) when done), 0 when
+ * the buffer needs nothing special (no fences on this GPU, linear, or no
+ * swizzle), or a negative errno with an error set when it is swizzled and the
+ * GTT mapping cannot be used. */
+int drmtap_intel_gtt_map_if_swizzled(drmtap_ctx *ctx, int drm_fd, uint32_t handle,
+                                     size_t len, void **out, size_t *map_len) {
+    static int no_tiling_logged;
+    *out = NULL;
+    *map_len = 0;
+    if (drm_fd < 0 || handle == 0 || len == 0) {
+        return 0;
+    }
+    struct drm_i915_gem_get_tiling gt;
+    memset(&gt, 0, sizeof(gt));
+    gt.handle = handle;
+    if (drmIoctl(drm_fd, DRM_IOCTL_I915_GEM_GET_TILING, &gt) != 0) {
+        if (!no_tiling_logged) {
+            no_tiling_logged = 1;
+            drmtap_debug_log(ctx, "intel: GET_TILING unsupported (%s), no swizzle check",
+                             strerror(errno));
+        }
+        return 0;   /* no fences (xe, i915 without an aperture): nothing is swizzled */
+    }
+    if (gt.tiling_mode == I915_TILING_NONE ||
+        (gt.swizzle_mode == I915_BIT_6_SWIZZLE_NONE &&
+         gt.phys_swizzle_mode == I915_BIT_6_SWIZZLE_NONE)) {
+        return 0;
+    }
+    drmtap_debug_log(ctx, "intel: tiling %u, bit-6 swizzle %u (phys %u), reading through the GTT",
+                     gt.tiling_mode, gt.swizzle_mode, gt.phys_swizzle_mode);
+    /* A GTT fault on a snooped (cached) object is a SIGBUS, and the buffer may come
+     * from an untrusted peer. A scanout is always uncached, so require that. */
+    struct drm_i915_gem_caching gc;
+    memset(&gc, 0, sizeof(gc));
+    gc.handle = handle;
+    if (drmIoctl(drm_fd, DRM_IOCTL_I915_GEM_GET_CACHING, &gc) != 0 ||
+        gc.caching != I915_CACHING_NONE) {
+        drmtap_set_error(ctx, "intel: bit-6 swizzled tiled buffer that is not uncached "
+                         "(caching %u); refusing a GTT read and a CPU detile", gc.caching);
+        return -ENOTSUP;
+    }
+    struct drm_i915_gem_mmap_gtt mg;
+    memset(&mg, 0, sizeof(mg));
+    mg.handle = handle;
+    if (drmIoctl(drm_fd, DRM_IOCTL_I915_GEM_MMAP_GTT, &mg) != 0) {
+        int e = errno;
+        drmtap_set_error(ctx, "intel: bit-6 swizzled tiled scanout (swizzle %u, phys %u) "
+                         "and the GTT mapping failed: %s; a CPU detile would be garbage",
+                         gt.swizzle_mode, gt.phys_swizzle_mode, strerror(e));
+        return e ? -e : -EIO;
+    }
+    void *p = mmap(NULL, len, PROT_READ, MAP_SHARED, drm_fd, (off_t)mg.offset);
+    if (p == MAP_FAILED) {
+        int e = errno;
+        drmtap_set_error(ctx, "intel: GTT mmap of a bit-6 swizzled scanout failed: %s",
+                         strerror(e));
+        return e ? -e : -EIO;
+    }
+    /* Wait for rendering and flush CPU writes before reading, as libdrm_intel's
+     * map_gtt does; a GTT fault alone does neither. */
+    struct drm_i915_gem_set_domain sd;
+    memset(&sd, 0, sizeof(sd));
+    sd.handle = handle;
+    sd.read_domains = I915_GEM_DOMAIN_GTT;
+    if (drmIoctl(drm_fd, DRM_IOCTL_I915_GEM_SET_DOMAIN, &sd) != 0) {
+        drmtap_debug_log(ctx, "intel: SET_DOMAIN(GTT) failed: %s", strerror(errno));
+    }
+    *out = p;
+    *map_len = len;
+    return 1;
 }

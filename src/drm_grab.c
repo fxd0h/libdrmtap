@@ -2053,6 +2053,30 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
             }
         }
 
+        /* i915 with bit-6 swizzle and no EGL to detile on the GPU: read through
+         * the GTT so the fence detiles and unswizzles, see
+         * drmtap_intel_gtt_map_if_swizzled. With EGL the GPU detile is right and
+         * faster than an uncached aperture read. */
+        int gtt_linear = 0;
+        if (mapped == MAP_FAILED && drmtap_gpu_intel_match(ctx->driver_name) &&
+            !drmtap_gpu_egl_available(ctx)) {
+            void *g = NULL;
+            size_t glen = 0;
+            int gr = drmtap_intel_gtt_map_if_swizzled(ctx, ctx->drm_fd, fb2->handles[0],
+                                                      (size_t)fb2->offsets[0] + size,
+                                                      &g, &glen);
+            if (gr < 0) {
+                ret = gr;
+                goto cleanup;
+            }
+            if (gr == 1) {
+                priv->mapped = g;           /* released with munmap, no dma-buf sync */
+                priv->mapped_size = glen;
+                mapped = (uint8_t *)g + fb2->offsets[0];
+                gtt_linear = 1;
+            }
+        }
+
         /* Standard DMA-BUF mmap path (non-virtio or virtio fallback).
          * No SYNC_START here: the mapping itself is not CPU access, and the
          * only START that may be issued is the recorded one below, which
@@ -2095,15 +2119,27 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
              * virtio_gpu where the transfer arrives in system RAM asynchronously.
              * This is the ONLY START on this path, so START and END stay 1:1 per
              * frame, including when the mmap above failed and EGL took over. */
-            priv->sync_started = (dmabuf_sync_start(prime_fd) == 0);
-
-            priv->mapped = mapped;
-            priv->mapped_size = size;
+            if (!gtt_linear) {
+                priv->sync_started = (dmabuf_sync_start(prime_fd) == 0);
+                priv->mapped = mapped;
+                priv->mapped_size = size;
+            }
             frame->data = mapped;
             drmtap_debug_log(ctx, "mapped %zu bytes at %p", size, mapped);
 
-            /* Auto-deswizzle tiled framebuffers + format convert */
+            /* Auto-deswizzle tiled framebuffers + format convert. A GTT mapping is
+             * already linear: hide the tiled fd and modifier for the call so it
+             * neither detiles again nor takes the EGL branch on the tiled fd. */
+            uint64_t real_mod = frame->modifier;
+            if (gtt_linear) {
+                frame->modifier = DRM_FORMAT_MOD_LINEAR;
+                frame->dma_buf_fd = -1;
+            }
             int pr = gpu_auto_process(ctx, mapped, frame, 0);
+            if (gtt_linear) {
+                frame->modifier = real_mod;
+                frame->dma_buf_fd = prime_fd;
+            }
             if (pr != 0) {
                 /* Propagate a processing failure (e.g. an unconvertible CCS
                  * scanout that returned -ENOTSUP) instead of handing back the
@@ -3530,8 +3566,34 @@ static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc 
                          "+ %zu)", (long long)fd_size, desc->offsets[0], map_size);
         return -EINVAL;
     }
-    void *mapped = mmap(NULL, map_size, PROT_READ, MAP_SHARED,
-                        desc->dma_buf_fd, desc->offsets[0]);
+    /* i915 with bit-6 swizzle: read through the GTT instead, see
+     * drmtap_intel_gtt_map_if_swizzled. The import goes into a DRM file of its
+     * own, so closing it cannot close a handle this ctx holds for the same
+     * buffer; the mapping keeps the object and the file alive. */
+    void *gtt_base = NULL;
+    size_t gtt_len = 0;
+    if (drmtap_gpu_intel_match(ctx->driver_name) && ctx->drm_fd >= 0) {
+        char *node = drmGetDeviceNameFromFd2(ctx->drm_fd);
+        int ifd = node ? open(node, O_RDWR | O_CLOEXEC) : -1;
+        free(node);
+        uint32_t imp = 0;
+        if (ifd >= 0 && drmPrimeFDToHandle(ifd, desc->dma_buf_fd, &imp) == 0) {
+            int gr = drmtap_intel_gtt_map_if_swizzled(ctx, ifd, imp,
+                                                      (size_t)desc->offsets[0] + map_size,
+                                                      &gtt_base, &gtt_len);
+            if (gr < 0) {
+                close(ifd);
+                dmabuf_sync_end(desc->dma_buf_fd);
+                return gr;
+            }
+        }
+        if (ifd >= 0) {
+            close(ifd);
+        }
+    }
+    void *mapped = gtt_base ? (void *)((uint8_t *)gtt_base + desc->offsets[0])
+                            : mmap(NULL, map_size, PROT_READ, MAP_SHARED,
+                                   desc->dma_buf_fd, desc->offsets[0]);
     if (mapped == MAP_FAILED) {
         int mmap_errno = errno;
         dmabuf_sync_end(desc->dma_buf_fd);
@@ -3546,7 +3608,12 @@ static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc 
      * unavailable) and takes the CPU deswizzle/reduce paths on `mapped`. */
     frame->data = mapped;
     frame->dma_buf_fd = -1;
+    uint64_t real_mod = frame->modifier;
+    if (gtt_base) {
+        frame->modifier = DRM_FORMAT_MOD_LINEAR;   /* the fence already detiled it */
+    }
     ret = gpu_auto_process(ctx, mapped, frame, 0);
+    frame->modifier = real_mod;
     frame->dma_buf_fd = desc->dma_buf_fd;
 
     if (ret == 0 && frame->data == mapped) {
@@ -3579,7 +3646,11 @@ static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc 
     if (sync_started) {
         dmabuf_sync_end(desc->dma_buf_fd);
     }
-    munmap(mapped, map_size);
+    if (gtt_base) {
+        munmap(gtt_base, gtt_len);
+    } else {
+        munmap(mapped, map_size);
+    }
 
     if (ret == 0 && !frame->data) {
         drmtap_set_error(ctx, "convert: no conversion path produced pixels");
