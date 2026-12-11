@@ -399,7 +399,9 @@ test('outbuf', test_outbuf, suite: 'unit')
 test('helper', test_helper, suite: 'unit')
 test('hdr', test_hdr, suite: 'unit')
 test('wire', test_wire, suite: 'unit')
-test('convert', test_convert, suite: 'unit')
+test('convert', test_convert, suite: 'unit',
+    env: ['LSAN_OPTIONS=suppressions=' + meson.project_source_root() / 'tests' / 'lsan.supp'],
+)
 # The only unit test that builds a real EGL context: it needs the same LSan
 # suppression as the integration tests (the Mesa display is never terminated).
 test('hashskip', test_hashskip, suite: 'unit',
