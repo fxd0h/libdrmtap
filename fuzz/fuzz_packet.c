@@ -15,7 +15,9 @@
  * A random byte string almost never gets past the magic, so the input is applied
  * to a VALID two-layer packet instead: input[0] picks how many of four real
  * dma-bufs (udmabuf, of different sizes) go with it, input[1] shifts the packet
- * length, and the rest is XORed over the packet bytes. Most inputs are then a
+ * length, and the rest is XORed over the packet bytes. Odd values of input[0] / 5
+ * start from the same packet carrying an HDR CRTC GAMMA_LUT trailer (0.6.2), so
+ * the trailer decode is reached too. Most inputs are then a
  * near-valid packet with a few hostile fields, which is the case that reaches
  * the fd size checks and the CPU composer. DRMTAP_NO_EGL=1 keeps it on the CPU
  * path (a GPU import of garbage layouts is the driver's business, not ours).
@@ -39,8 +41,8 @@
 
 static drmtap_ctx *g_ctx;
 static int g_fds[4] = { -1, -1, -1, -1 };
-static uint8_t g_tmpl[DRMTAP_PKT_MAX_LEN];
-static int g_tmpl_len;
+static uint8_t g_tmpl[2][DRMTAP_PKT_MAX_LEN];   /* [0] SDR, [1] PQ with a GAMMA_LUT */
+static int g_tmpl_len[2];
 
 __attribute__((constructor))
 static void fuzz_init(void) {
@@ -88,10 +90,18 @@ static void fuzz_init(void) {
         l->alpha = 0xffff;
         l->rotation = DRMTAP_ROT_0;
     }
-    g_tmpl_len = drmtap_packet_encode(&s, g_tmpl, sizeof(g_tmpl));
+    g_tmpl_len[0] = drmtap_packet_encode(&s, g_tmpl[0], sizeof(g_tmpl[0]));
+    s.hdr_eotf = 2;
+    s.hdr_max_nits = 1000;
+    s.has_gamma_lut = 1;
+    for (uint32_t k = 0; k < DRMTAP_GAMMA_LUT_N * 3u; k++) {
+        s.gamma_lut[k] = (uint16_t)((k / 3u) * 65535u / (DRMTAP_GAMMA_LUT_N - 1u));
+    }
+    g_tmpl_len[1] = drmtap_packet_encode(&s, g_tmpl[1], sizeof(g_tmpl[1]));
     /* Without a context or the dma-bufs every input returns at the first line and
      * the run reports millions of executions at no coverage. Refuse to start. */
-    if (!g_ctx || g_fds[0] < 0 || g_fds[1] < 0 || g_tmpl_len <= 0) {
+    if (!g_ctx || g_fds[0] < 0 || g_fds[1] < 0 || g_tmpl_len[0] <= 0 ||
+        g_tmpl_len[1] <= g_tmpl_len[0]) {
         fprintf(stderr, "fuzz_packet: FATAL: %s. Run it with access to a render node "
                 "(group render, or root) and to /dev/udmabuf (group kvm here).\n",
                 !g_ctx ? "no DRM render node or card could be opened"
@@ -105,7 +115,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         return 0;
     }
     size_t nfds = data[0] % 5;
-    int len = g_tmpl_len + (int8_t)data[1];
+    int t = (data[0] / 5) & 1;
+    int len = g_tmpl_len[t] + (int8_t)data[1];
     if (len < 0) {
         len = 0;
     }
@@ -117,7 +128,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         return 0;
     }
     memset(pkt, 0, len ? (size_t)len : 1);
-    memcpy(pkt, g_tmpl, (size_t)len < (size_t)g_tmpl_len ? (size_t)len : (size_t)g_tmpl_len);
+    memcpy(pkt, g_tmpl[t],
+           (size_t)len < (size_t)g_tmpl_len[t] ? (size_t)len : (size_t)g_tmpl_len[t]);
     for (size_t i = 2; i < size && len > 0; i++) {
         pkt[(i - 2) % (size_t)len] ^= data[i];
     }

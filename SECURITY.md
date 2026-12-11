@@ -204,6 +204,10 @@ treat the bytes and the fds as hostile, and check everything before any import o
   that count, every source rectangle inside its framebuffer (64-bit arithmetic),
   destination rectangles and sizes bounded, a non-zero stride for every used plane,
   enums, rotation and flags in range, layers in zpos order;
+- the CRTC `GAMMA_LUT` trailer (0.6.2): accepted only with its flag set and a PQ
+  header, at its exact length (384 bytes, 64 RGB16 entries per channel, no count
+  field to trust), and each entry is a 16-bit index into a 65536-entry table, so
+  no value reads outside it;
 - the fds: each must be a genuine DMA-BUF (the `DMA_BUF_IOCTL_SYNC` probe), with its
   size read by `lseek`, and every plane that uses it must fit: plane 0
   `offset + stride * height` with `stride >= width * bpp`, a chroma plane of a known
