@@ -8,6 +8,22 @@ could not reach 0.5.0 - so the shared line only actually holds from 0.5.1.
 
 ## [Unreleased]
 
+### Fixed: garbage from a bit-6 swizzled Intel scanout read on the CPU
+
+- On i915 up to gen7 the memory controller can swap address bit 6 of a tiled buffer,
+  depending on how the memory channels are populated. The CPU detile does not undo it, so
+  without EGL the frame was garbage with no error. On gen3/gen4 with unequal channels
+  ("L-shaped" memory) the kernel even reports the swizzle as none, because it differs page
+  by page. Reported on an 82Q35 in dual and flex channel (rustdesk/rustdesk discussion 17374).
+- `drmtap_grab_mapped()` without EGL, and the CPU fallback of `drmtap_convert_dmabuf()` /
+  `drmtap_convert_packet()`, now ask `GET_TILING` and read such a buffer through a GTT
+  mapping, where the fence detiles and unswizzles in hardware. When that mapping cannot be
+  used (or the buffer is not uncached) the call fails with an error instead of returning
+  garbage.
+- Not measured on a swizzling machine: none is available here. The GTT read of an imported
+  X-tiled buffer was checked on gen12 (where the swizzle is none). Still unchecked on such a
+  machine: `drmtap_grab_mapped_fast()`, the helper paths and `drmtap_deswizzle()`.
+
 ### Fixed: HDR -> SDR tone-mapping with a non-identity CRTC GAMMA_LUT
 
 - Compositors such as KWin 6 HDR render Gamma 2.2 into a 10-bit `AB30` scanout plane and

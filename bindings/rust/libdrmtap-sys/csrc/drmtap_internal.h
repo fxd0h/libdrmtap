@@ -402,6 +402,8 @@ int drmtap_gpu_intel_process(drmtap_ctx *ctx, void *data,
                              uint32_t width, uint32_t height,
                              uint32_t stride, uint32_t format,
                              uint64_t modifier);
+int drmtap_intel_gtt_map_if_swizzled(drmtap_ctx *ctx, int drm_fd, uint32_t handle,
+                                     size_t len, void **out, size_t *map_len);
 
 /* GPU backend: AMD amdgpu (gpu_amd.c) */
 int drmtap_gpu_amd_match(const char *driver);
