@@ -52,6 +52,10 @@ could not reach 0.5.0 - so the shared line only actually holds from 0.5.1.
 
 ### Docs
 
+- SECURITY.md lists the checks on the `GAMMA_LUT` packet trailer. `fuzz/fuzz_packet.c` also
+  starts from a packet that carries the trailer (coverage 452 -> 467 in two minutes on i915,
+  no findings in 9.2 million runs). Two gotchas in `docs/research/06`: the PQ curve in the CRTC
+  `GAMMA_LUT`, and a plane blend mode that outlives the master that set it.
 - README: the CRTC `GAMMA_LUT` handling, the HDR packet compatibility and the blend limitation
   ([#78](https://github.com/fxd0h/libdrmtap/issues/78)), and an Acknowledgements section for the
   people who reported, tested, reviewed and sent pull requests. The crate READMEs say the same
