@@ -69,8 +69,11 @@ linear 8-bit scanout is returned in its own order, which `format` names (e.g.
 `XBGR8888`). Tiled and compressed
 framebuffers (Intel X/Y-tiled + CCS, AMD, Nvidia block-linear, virtio/virgl) are
 GPU-detiled through an EGL/GLES2 backend, and **HDR10** scanouts (PQ / BT.2020 —
-`AR30`/`XR30` and 16-bit `XR48`/`AR48`/`XB48`/`AB48`) are tone-mapped to SDR when
-the connector advertises HDR (`HDR_OUTPUT_METADATA`): PQ decode, BT.2020 → BT.709
+`AR30`/`XR30`/`AB30`/`XB30` and 16-bit `XR48`/`AR48`/`XB48`/`AB48`) are tone-mapped to SDR when
+the connector advertises HDR (`HDR_OUTPUT_METADATA`): the CRTC `GAMMA_LUT` when a
+compositor such as KWin 6 programs the PQ curve there (skipped, with the colours
+possibly off, when the CRTC also has a `DEGAMMA_LUT` or `CTM`; not carried by
+`drmtap_grab_desc()`/`drmtap_convert_dmabuf()`, only by the packet API), PQ decode, BT.2020 → BT.709
 gamut, a highlight-preserving curve, then sRGB. Plain SDR 10-bit gets a straight
 bit-depth reduction; HLG falls back to that reduction and `P010` (overlay-video
 YUV) is not handled.
