@@ -480,8 +480,7 @@ int drmtap_helper_grab_layers(drmtap_ctx *ctx, uint8_t *buf, size_t cap, size_t 
             return ret;
         }
     }
-    uint16_t cmd = ctx->helper_no_layers2 ? CMD_GRAB_LAYERS : CMD_GRAB_LAYERS2;
-    helper_cmd_grab_t hcmd = wire_cmd(cmd, ctx->crtc_id);
+    helper_cmd_grab_t hcmd = wire_cmd(CMD_GRAB_LAYERS, ctx->crtc_id);
     ssize_t n = send(ctx->helper_fd, &hcmd, sizeof(hcmd), MSG_NOSIGNAL);
     if (n != sizeof(hcmd)) {
         drmtap_helper_stop(ctx);
@@ -503,22 +502,6 @@ int drmtap_helper_grab_layers(drmtap_ctx *ctx, uint8_t *buf, size_t cap, size_t 
     size_t want = max_fds < WIRE_MAX_FDS ? max_fds : WIRE_MAX_FDS;
     if (wire_recv_fds(ctx->helper_fd, &rep, sizeof(rep), got, want, &ngot) < 0) {
         drmtap_helper_stop(ctx);
-        if (cmd == CMD_GRAB_LAYERS2) {
-            if (!ctx->helper_layers2_ok) {
-                if (!ctx->helper_layers2_retried) {
-                    ctx->helper_layers2_retried = 1;
-                    drmtap_debug_log(ctx, "no answer to CMD_GRAB_LAYERS2; retrying it on a "
-                                     "fresh helper before concluding the binary predates it");
-                    return drmtap_helper_grab_layers(ctx, buf, cap, len, fds, max_fds, nfds);
-                }
-                ctx->helper_no_layers2 = 1;
-                drmtap_debug_log(ctx, "helper did not answer CMD_GRAB_LAYERS2 twice: falling "
-                                 "back to CMD_GRAB_LAYERS (no HDR CRTC GAMMA_LUT)");
-                return drmtap_helper_grab_layers(ctx, buf, cap, len, fds, max_fds, nfds);
-            }
-            drmtap_set_error(ctx, "helper layer reply recv failed");
-            return -EIO;
-        }
         if (!ctx->helper_layers_ok) {
             if (!ctx->helper_layers_retried) {
                 ctx->helper_layers_retried = 1;
@@ -534,9 +517,6 @@ int drmtap_helper_grab_layers(drmtap_ctx *ctx, uint8_t *buf, size_t cap, size_t 
         }
         drmtap_set_error(ctx, "helper layer reply recv failed");
         return -EIO;
-    }
-    if (cmd == CMD_GRAB_LAYERS2) {
-        ctx->helper_layers2_ok = 1;
     }
     ctx->helper_layers_ok = 1;
     if (rep.status != 0 || rep.packet_len == 0) {

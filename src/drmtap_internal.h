@@ -255,9 +255,6 @@ struct drmtap_ctx {
     int      helper_no_layers;
     int      helper_layers_ok;
     int      helper_layers_retried;
-    int      helper_no_layers2;
-    int      helper_layers2_ok;
-    int      helper_layers2_retried;
     /* CLOCK_MONOTONIC ms until which CMD_GRAB_LAYERS is not asked again, after the
      * helper answered that it could not export the layers. Without it such a state
      * cost a failed request, a CMD_GRAB fallback and a helper stderr line on every

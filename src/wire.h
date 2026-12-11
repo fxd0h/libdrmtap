@@ -61,14 +61,7 @@
  * packet (src/layers.h). Added as a NEW command for the reason given at
  * HELPER_PROTO_VERSION: an older helper rejects it at wire_cmd_valid and closes
  * the connection, and the client falls back to CMD_GRAB (primary plane only). */
-#define CMD_GRAB_LAYERS  0x04u
-/* Same reply framing as CMD_GRAB_LAYERS, except the packet may carry the
- * DRMTAP_PKT_FLAG_GAMMA_LUT trailer (0.6.2+) when the CRTC applies a non-identity
- * GAMMA_LUT on a PQ HDR scanout. Kept distinct from CMD_GRAB_LAYERS so a newer
- * helper talking to an older library never emits a packet flag that library
- * rejects; a newer library talking to an older helper falls back to
- * CMD_GRAB_LAYERS (losing only the LUT). */
-#define CMD_GRAB_LAYERS2 0x05u
+#define CMD_GRAB_LAYERS 0x04u
 #define CMD_QUIT       0xFFu
 
 typedef struct {
@@ -102,7 +95,7 @@ static inline int wire_cmd_valid(const helper_cmd_grab_t *c) {
            c->length == (uint32_t)sizeof(helper_cmd_grab_t) &&
            (c->type == CMD_GRAB || c->type == CMD_GET_CURSOR ||
             c->type == CMD_GET_CURSOR2 || c->type == CMD_GRAB_LAYERS ||
-            c->type == CMD_GRAB_LAYERS2 || c->type == CMD_QUIT);
+            c->type == CMD_QUIT);
 }
 
 /* Most fds one message may carry (CMD_GRAB_LAYERS: up to 4 layers of up to 4

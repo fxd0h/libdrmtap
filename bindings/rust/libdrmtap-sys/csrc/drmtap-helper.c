@@ -960,10 +960,8 @@ static uint64_t layers_now_ms(void) {
  * CMD_GRAB). The remaining bound for a peer that sends one command at a time and
  * never reads is the socket buffer. */
 #define LAYERS_BACKOFF_MS 2000
-static int layers_and_send(int sock, int drm_fd, uint32_t crtc_id, int with_gamma_lut) {
+static int layers_and_send(int sock, int drm_fd, uint32_t crtc_id) {
     static drmtap_kms_cache cache;   /* zero = not built; one device per helper */
-    static drmtap_crtc_color_cache color_cache;
-    static int logged_degamma_ctm = 0;
     static wire_backoff_t backoff[WIRE_BACKOFF_SLOTS];
     helper_layers_reply_t rep;
     drmtap_layer_set s;
@@ -1006,18 +1004,6 @@ static int layers_and_send(int sock, int drm_fd, uint32_t crtc_id, int with_gamm
         goto fail;
     }
     read_hdr_metadata(drm_fd, crtc_id, &s.hdr_eotf, &s.hdr_max_nits);
-    s.has_gamma_lut = 0;
-    if (with_gamma_lut && s.hdr_eotf == 2u) {
-        int degamma_or_ctm = 0;
-        if (drmtap_kms_read_crtc_gamma_lut(drm_fd, &color_cache, crtc_id,
-                                           s.gamma_lut, &degamma_or_ctm)) {
-            s.has_gamma_lut = 1;
-        } else if (degamma_or_ctm && !logged_degamma_ctm) {
-            logged_degamma_ctm = 1;
-            fprintf(stderr, "drmtap-helper: CRTC %u has DEGAMMA_LUT or CTM set; "
-                    "skipping GAMMA_LUT pre-PQ correction (said once)\n", crtc_id);
-        }
-    }
     int len = drmtap_packet_encode(&s, buf, sizeof(buf));
     if (len < 0) {
         drmtap_layers_close_fds(&s);
@@ -1246,11 +1232,7 @@ int main(int argc, char *argv[]) {
                 break;
 
             case CMD_GRAB_LAYERS:
-                layers_and_send(sock, drm_fd, hcmd.crtc_id, 0);
-                break;
-
-            case CMD_GRAB_LAYERS2:
-                layers_and_send(sock, drm_fd, hcmd.crtc_id, 1);
+                layers_and_send(sock, drm_fd, hcmd.crtc_id);
                 break;
 
             case CMD_QUIT:

@@ -1303,9 +1303,13 @@ static int helper_layers(drmtap_ctx *ctx, drmtap_layer_set *s) {
     }
     ctx->cur_hdr_eotf = s->hdr_eotf;
     ctx->cur_hdr_max_nits = s->hdr_max_nits;
-    ctx->cur_has_gamma_lut = s->has_gamma_lut;
+    /* CMD_GRAB_LAYERS does not carry a CRTC GAMMA_LUT on the wire; read it
+     * from our own DRM fd (unprivileged KMS read) so any 0.6.0+ helper gets
+     * the LUT without extending the helper protocol. */
+    read_crtc_gamma_lut(ctx, ctx->crtc_id);
+    s->has_gamma_lut = ctx->cur_has_gamma_lut;
     if (s->has_gamma_lut) {
-        memcpy(ctx->cur_gamma_lut, s->gamma_lut, sizeof(ctx->cur_gamma_lut));
+        memcpy(s->gamma_lut, ctx->cur_gamma_lut, sizeof(s->gamma_lut));
     }
     return 0;
 }

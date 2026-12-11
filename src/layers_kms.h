@@ -549,7 +549,7 @@ static inline int drmtap_kms_read_crtc_gamma_lut(int fd, drmtap_crtc_color_cache
         return 0;
     }
 
-    drmtap_crtc_color_slot *slot = NULL;
+    const drmtap_crtc_color_slot *slot = NULL;
     for (int i = 0; i < DRMTAP_CRTC_COLOR_SLOTS; i++) {
         if (cache->slots[i].probed && cache->slots[i].crtc_id == crtc_id) {
             slot = &cache->slots[i];
