@@ -95,7 +95,7 @@ println!("{}x{} pixels captured", frame.width(), frame.height());
 | Intel (i915/xe) X/Y-tiled deswizzle | ✅ CPU fallback |
 | AMD (amdgpu) deswizzle | ⛔ EGL only — no CPU decoder, fails closed |
 | Nvidia (nvidia-drm) blocklinear deswizzle | ⛔ EGL only — there is no CPU decoder; the CPU path returns `-ENOTSUP` (0.5.3) |
-| HDR10 → SDR tone-map (AR30/XR30/AB30/XB30, XR48/AR48/XB48/AB48) | ✅ Implemented (P010 not yet) |
+| HDR10 → SDR tone-map (AR30/XR30/AB30/XB30, XR48/AR48/XB48/AB48) | ✅ Implemented (P010 not yet). The CRTC `GAMMA_LUT` a compositor such as KWin 6 programs in HDR is applied before the PQ decode (0.6.2), verified on i915 with an `AB30` + PQ scanout |
 | Frame differencing (dirty rects) | ✅ Implemented |
 | Thread-safe (one `drmtap_ctx` per thread) | ✅ By design |
 | Coexists with NoMachine/Sunshine | ✅ By design |
@@ -170,6 +170,16 @@ println!("{}x{} pixels captured", frame.width(), frame.height());
 > (10-bit) and `XR48`/`AR48`/`XB48`/`AB48` (16-bit), in both the CPU and the EGL
 > (tiled) paths. `P010` (10-bit YUV, used for overlay-video planes rather than the
 > primary desktop scanout) is not handled.
+>
+> Some compositors do not put PQ pixels in the plane. KWin 6 in HDR renders
+> gamma 2.2 into an `AB30` plane and programs the PQ curve into the CRTC
+> `GAMMA_LUT`. Since 0.6.2 libdrmtap reads that LUT and applies it before the PQ
+> decode, on the CPU and the EGL paths, so such a screen is no longer
+> oversaturated. The LUT is skipped (said once in the debug log) when the CRTC
+> also has a `DEGAMMA_LUT` or a `CTM` set, and an identity LUT changes nothing.
+> Across processes only the packet API carries the LUT: `drmtap_dmabuf_desc` has
+> no room for it, so `drmtap_grab_desc()` + `drmtap_convert_dmabuf()` convert such a
+> screen without it.
 >
 > **FP16 half-float scanouts** (`XRGB16161616F` and its BGR/alpha siblings) are
 > reduced to 8-bit sRGB when the scanout is linear — linear-light decode through
@@ -481,8 +491,8 @@ libdrmtap uses a **dual-path** approach for GPU-tiled framebuffers:
   - A composed frame is in screen orientation (`drmtap_plane_rotation()` answers `ROTATE_0` for it), and its `fb_id` is the primary plane's, not a content key.
   - Composing needs the EGL backend. Without it (`-Degl=disabled`, no libEGL, or a setuid or file-capability process) the CPU composes only linear 8-bit RGB planes with no rotation.
   - When a frame of several planes cannot be composed (no EGL and a plane the CPU cannot read, an import the driver refuses, more than four lit planes, a `drmtap-helper` older than 0.6.0) it is captured from **one plane**, said once in the debug log: the primary plane when it covers the screen (windows on other planes are missing), or, when the primary is a window under the desktop (an underlay), the topmost plane that covers the screen (the desktop, the window shows as its transparent hole). If no plane covers the screen there is no frame: the call returns its error with a message. What each call then returns: `drmtap_grab()`, `drmtap_grab_mapped()` and `drmtap_grab_mapped_fast()` that plane's buffer at its own size; `drmtap_grab_packet()` with more than four lit planes a one-layer packet of it; `drmtap_convert_packet()` that layer at its buffer size, unrotated, with its rotation answered by `drmtap_plane_rotation()` on the converting context. Through the helper the covering plane of an underlay needs `CMD_GRAB_LAYERS`, so with a helper older than 0.6.0, or more than four lit planes, those calls return `-EAGAIN` for as long as the underlay lasts.
-  - Up to four planes per frame. HDR (PQ) comes from the connector and applies to every plane, there is no per-plane colour pipeline here. Plane rotation and YUV planes follow the kernel definitions and are tested on the GPU with synthetic buffers, but no compositor here put one on screen (KWin used `rotate-0` RGB planes, and decoded NV12/P010 video stayed composited).
-  - A split capture of several planes needs 0.6.0 on both ends: a 0.5 converter cannot read a packet (use `drmtap_grab_desc()` there). The rotation of a converted frame is the converting context's answer, after each convert.
+  - Up to four planes per frame. HDR (PQ) comes from the connector and applies to every plane, there is no per-plane colour pipeline here. The CRTC `GAMMA_LUT` is applied to each plane before blending, where the display applies it to the blended pixel, so a partly transparent window over an HDR desktop with such a LUT comes out somewhat off ([#78](https://github.com/fxd0h/libdrmtap/issues/78)); opaque planes are not affected. Plane rotation and YUV planes follow the kernel definitions and are tested on the GPU with synthetic buffers, but no compositor here put one on screen (KWin used `rotate-0` RGB planes, and decoded NV12/P010 video stayed composited).
+  - A split capture of several planes needs 0.6.0 on both ends: a 0.5 converter cannot read a packet (use `drmtap_grab_desc()` there). An HDR packet that carries a CRTC `GAMMA_LUT` needs 0.6.2 on both ends: a 0.6.0 or 0.6.1 converter rejects it with `-EINVAL`. SDR packets are unchanged. The rotation of a converted frame is the converting context's answer, after each convert.
   - Multi-plane capture was measured on Intel (i915) with KWin 6.8.2 only; amdgpu, nvidia, mutter and wlroots overlay use are not measured.
 - **No cursor on drivers without a cursor plane.** libdrmtap reads the cursor from a `DRM_PLANE_TYPE_CURSOR` plane. A driver that registers its CRTCs with `drm_crtc_init()` exposes only a primary plane and sets the cursor through the legacy cursor ioctl, which has no read-back, so there is no cursor to capture. The known case is `radeon`, the driver for older Radeon GPUs (an integrated CAICOS was reported in rustdesk discussion #10016).
   On GNOME the workaround is to make mutter draw the cursor into the frame: add `MUTTER_DEBUG_DISABLE_HW_CURSORS=1` to `/etc/environment` and reboot (restarting gdm alone is not enough, the old environment stays in `systemd --user`). Measured on mutter 46 with `virtio-gpu`: the cursor plane goes unused and the cursor shows up in the captured frame. Not tested on `radeon`.
@@ -536,6 +546,25 @@ Areas where we especially need help:
 - 🔧 **Login screen capture testing** — GDM/SDDM/LightDM on various distros
 - 📖 **Documentation and examples** — tutorials, man pages
 - 🌐 **Integration patches** — RustDesk, Sunshine, and other remote desktop projects
+
+## Acknowledgements
+
+Thanks to everyone who reported a bug, tested on their own hardware or sent code. Most of what works on GPUs we do not own works because of them.
+
+**Pull requests**
+- [vlw](https://github.com/vlw): CRTC `GAMMA_LUT` before the PQ decode, the fix for KWin 6 HDR ([#77](https://github.com/fxd0h/libdrmtap/pull/77))
+- [jensvonbulow](https://github.com/jensvonbulow): a cheaper GPU cursor readback ([#72](https://github.com/fxd0h/libdrmtap/pull/72))
+
+**Reports, testing and reviews**
+- [GK-Gaming](https://github.com/GK-Gaming): testing on an AMD RX Vega 64, and the bugs it found ([#26](https://github.com/fxd0h/libdrmtap/issues/26), [#36](https://github.com/fxd0h/libdrmtap/issues/36))
+- [huzhifeng](https://github.com/huzhifeng): Intel Raptor Lake with a hybrid NVIDIA GPU, which showed that `-Degl` has to be `enabled` ([#45](https://github.com/fxd0h/libdrmtap/issues/45))
+- [bjaraujo](https://github.com/bjaraujo): the point about the helper's blast radius ([#52](https://github.com/fxd0h/libdrmtap/issues/52)), which became the build without a helper ([#53](https://github.com/fxd0h/libdrmtap/issues/53))
+- [anonymix007](https://github.com/anonymix007): asked for the safe Rust wrapper of `drmtap_grab_desc` and for higher level types in the Rust API ([#60](https://github.com/fxd0h/libdrmtap/issues/60), [#61](https://github.com/fxd0h/libdrmtap/issues/61))
+- [qwertyman100](https://github.com/qwertyman100): KDE Plasma scanning windows out of their own planes, which became multi-plane capture in 0.6.0 and 0.6.1 ([rustdesk/rustdesk#17187](https://github.com/rustdesk/rustdesk/issues/17187))
+- [rustdesk](https://github.com/rustdesk): the design review of the cursor hotspot provenance ([#59](https://github.com/fxd0h/libdrmtap/pull/59))
+- The RustDesk maintainers, whose reviews while libdrmtap was going upstream made the helper and the library better
+
+If you reported something and are not here, it is an oversight: open an issue and we will fix it.
 
 ## License
 
