@@ -8,8 +8,9 @@ Capture the screen at the kernel level: login screens, Wayland, headless — no 
 converted, or a linear 8-bit scanout in its own order (`Frame::format()` says which,
 e.g. `XBGR8888` is R, G, B in memory). Tiled/compressed framebuffers are GPU-detiled,
 and **HDR10** scanouts (PQ/BT.2020) are tone-mapped to SDR when the connector
-reports HDR (`P010` overlay-video and HLG excepted), with the CRTC `GAMMA_LUT` that
-KWin 6 programs in HDR applied before the PQ decode. `grab()` converts nothing: its
+reports HDR (`P010` overlay-video and HLG excepted). The CRTC `GAMMA_LUT` that KWin 6
+programs in HDR is applied before the PQ decode, except when the CRTC also has a
+`DEGAMMA_LUT` or `CTM` set: then it is skipped and the colours can be off. `grab()` converts nothing: its
 frame is the scanout as it is, in the format `Frame::format()` names.
 
 ## ⚠️ Testing Status
@@ -80,7 +81,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   compressed (Intel CCS) or HDR scanout cannot be imported at all, because you hold the fd and no
   way to know where the planes sit inside it. The descriptor deliberately carries **no file
   descriptor**: it is metadata only, so it is safe to serialize, and the fd travels out of band over
-  `SCM_RIGHTS` as the C header prescribes
+  `SCM_RIGHTS` as the C header prescribes. It cannot carry the CRTC `GAMMA_LUT` either, so a
+  KWin 6 HDR scanout converted from it comes out oversaturated; the packet split carries the LUT
 - **`Frame::dma_buf_borrowed_fd()`** (since 0.5.7) — the fd as a `BorrowedFd` tied to the frame,
   `None` on the mapped paths where there is none. **`Frame::try_clone_fd()`** returns an `OwnedFd`
   for the case where it must outlive the frame; it dups, because the frame closes its own on drop.

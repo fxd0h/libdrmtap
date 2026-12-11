@@ -177,6 +177,9 @@ println!("{}x{} pixels captured", frame.width(), frame.height());
 > decode, on the CPU and the EGL paths, so such a screen is no longer
 > oversaturated. The LUT is skipped (said once in the debug log) when the CRTC
 > also has a `DEGAMMA_LUT` or a `CTM` set, and an identity LUT changes nothing.
+> Across processes only the packet API carries the LUT: `drmtap_dmabuf_desc` has
+> no room for it, so `drmtap_grab_desc()` + `drmtap_convert_dmabuf()` convert such a
+> screen without it.
 >
 > **FP16 half-float scanouts** (`XRGB16161616F` and its BGR/alpha siblings) are
 > reduced to 8-bit sRGB when the scanout is linear — linear-light decode through

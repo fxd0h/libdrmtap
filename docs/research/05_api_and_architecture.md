@@ -246,7 +246,9 @@ const char *drmtap_render_node(drmtap_ctx *ctx); // NULL if the device has none
 // sRGB to 8-bit (AR30/XR30/AB30/XB30 + 16-bit, CPU and EGL paths). Since 0.6.2
 // a non-identity CRTC GAMMA_LUT (KWin 6 HDR puts the PQ curve there) is read
 // from the library's own fd and applied before the PQ decode; it is skipped when
-// DEGAMMA_LUT or CTM is set, and an HDR packet carries it in a trailer. The public
+// DEGAMMA_LUT or CTM is set, and an HDR packet carries it in a trailer. The
+// descriptor split (drmtap_grab_desc + drmtap_convert_dmabuf) cannot carry it:
+// a consumer that needs the LUT across processes uses the packet API. The public
 // primitive is drmtap_tonemap_hdr10(). The metadata struct/getter below was the
 // proposed *passthrough* shape (preserve HDR for a downstream HDR encoder); it
 // is NOT shipped — target consumers (RustDesk, VNC) are 8-bit SDR, so we
