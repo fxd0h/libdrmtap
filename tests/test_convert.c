@@ -338,6 +338,29 @@ static void test_hdr_pq_xr30(drmtap_ctx *ctx) {
          * and this fails — which is exactly the broken-HDR regression to catch. */
         check(r_sdr == 0 && pq_px != sdr_px,
               "PQ tone-map differs from the plain SDR reduction (HDR path engaged)");
+
+        /* drmtap_set_sdr_white(): 10-bit PQ code 512 (~93 nits) maps to ~180
+         * under default 203-nit white and lifts to ~244 at 100 nits; 0 resets. */
+        int r_def = (int)((pq_px >> 16) & 0xFFu);
+        check(r_def >= 175 && r_def <= 185,
+              "default SDR white (203 nits) maps PQ code 512 near 180");
+
+        check(drmtap_set_sdr_white(ctx, 100u) == 0,
+              "drmtap_set_sdr_white(100) succeeds");
+        int ret100 = drmtap_convert_dmabuf(ctx, &desc, &frame);
+        uint32_t pq_100_px = (ret100 == 0 && frame.data)
+                                 ? (((const uint32_t *)frame.data)[0] & 0x00FFFFFFu) : 0;
+        int r_100 = (int)((pq_100_px >> 16) & 0xFFu);
+        check(ret100 == 0 && r_100 >= 240 && r_100 <= 248,
+              "drmtap_set_sdr_white(100) lifts PQ code 512 near 244");
+
+        check(drmtap_set_sdr_white(ctx, 0u) == 0,
+              "drmtap_set_sdr_white(0) resets to default");
+        int ret_rst = drmtap_convert_dmabuf(ctx, &desc, &frame);
+        uint32_t pq_rst_px = (ret_rst == 0 && frame.data)
+                                 ? (((const uint32_t *)frame.data)[0] & 0x00FFFFFFu) : 0;
+        check(ret_rst == 0 && pq_rst_px == pq_px,
+              "drmtap_set_sdr_white(0) restores the default 203-nit output");
     }
     close(fd);
 }
@@ -372,6 +395,11 @@ int main(void) {
     test_linear_xrgb8888(ctx);
     test_padded_stride_passthrough(ctx);
     test_linear_xr30(ctx);
+    test_hdr_pq_xr30(ctx);
+
+    /* Re-run the HDR convert check with EGL enabled (when available) so both
+     * the CPU tone-map and the EGL shader u_sdr_white upload are covered. */
+    unsetenv("DRMTAP_NO_EGL");
     test_hdr_pq_xr30(ctx);
 
     drmtap_close(ctx);

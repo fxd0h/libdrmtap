@@ -269,7 +269,7 @@ static void detect_driver(drmtap_ctx *ctx) {
 
 /* The library's ABI range. Kept apart from DRMTAP_ABI_LEVEL in the header on
  * purpose: test_abi and tools/check-version.sh fail when the two disagree. */
-#define DRMTAP_ABI_CURRENT_LIB 3u
+#define DRMTAP_ABI_CURRENT_LIB 2u
 #define DRMTAP_ABI_OLDEST_LIB  1u
 void drmtap_abi(uint32_t *current, uint32_t *oldest) {
     if (current) {
@@ -306,6 +306,7 @@ static drmtap_ctx *drmtap_open_impl(const drmtap_config *config) {
     ctx->drm_fd = -1;
     ctx->helper_pid = -1;
     ctx->helper_fd = -1;
+    ctx->sdr_white_nits = DRMTAP_SDR_WHITE_DEFAULT;
     
     for (int i = 0; i < DRMTAP_FAST_SLOTS; i++) {
         ctx->fast_slots[i].prime_fd = -1;
@@ -708,6 +709,7 @@ static drmtap_ctx *drmtap_open_render_impl(const char *render_node) {
     ctx->helper_pid = -1;
     ctx->helper_fd = -1;
     ctx->is_render_only = 1;
+    ctx->sdr_white_nits = DRMTAP_SDR_WHITE_DEFAULT;
     for (int i = 0; i < DRMTAP_FAST_SLOTS; i++) {
         ctx->fast_slots[i].prime_fd = -1;
     }
@@ -905,8 +907,8 @@ static int drmtap_set_sdr_white_impl(drmtap_ctx *ctx, uint32_t nits) {
                               "(0 = default 203, or 10..10000)", nits);
         return -EINVAL;
     }
-    ctx->sdr_white_nits = nits;
+    ctx->sdr_white_nits = nits ? nits : DRMTAP_SDR_WHITE_DEFAULT;
     drmtap_debug_log(ctx, "HDR SDR white set: %u nits%s",
-                     nits ? nits : 203u, nits ? "" : " (default)");
+                     ctx->sdr_white_nits, nits ? "" : " (default)");
     return 0;
 }

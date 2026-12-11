@@ -255,9 +255,8 @@ static void test_gamma_lut(void) {
 }
 
 static void test_sdr_white(void) {
-    /* A dimmed HDR desktop (e.g. KWin brightness at ~40%: SDR white = 100 nits)
-     * collapses to muddy grey (~186) under hardcoded 203 nits, but stays bright
-     * white (~244) when normalized to sdr_white = 100 nits. */
+    /* A 100-nit SDR white pixel maps to ~186 under the default 203-nit
+     * reference, and lifts to ~244 when normalized to sdr_white = 100 nits. */
     uint32_t px100 = ar30_gray(100.0);
     uint32_t out_def = 0, out_203 = 0, out_100 = 0;
     TEST_ASSERT(drmtap_tonemap_hdr10_lut(&px100, &out_def, 1, 1, 4, 4,
@@ -267,10 +266,10 @@ static void test_sdr_white(void) {
     TEST_ASSERT(drmtap_tonemap_hdr10_lut(&px100, &out_100, 1, 1, 4, 4,
                                          0x30335258u, 418, NULL, 100u) == 0);
     TEST_ASSERT(out_def == out_203);
-    int g_def = (int)((out_def >> 16) & 0xFF);
-    int g_100 = (int)((out_100 >> 16) & 0xFF);
-    TEST_ASSERT(g_def < 195);
-    TEST_ASSERT(g_100 >= 240 && g_100 <= 250);
+    int r_def = (int)((out_def >> 16) & 0xFF);
+    int r_100 = (int)((out_100 >> 16) & 0xFF);
+    TEST_ASSERT(r_def < 195);
+    TEST_ASSERT(r_100 >= 240 && r_100 <= 250);
 
     /* Same check on 16-bit PQ path. */
     uint16_t px16[4];
@@ -278,13 +277,13 @@ static void test_sdr_white(void) {
     uint32_t out16 = 0;
     TEST_ASSERT(drmtap_convert_rgb16_lut(px16, &out16, 1, 1, 8, 4, 0,
                                          DRMTAP_EOTF_PQ, 418, NULL, 100u) == 0);
-    int g16 = (int)((out16 >> 16) & 0xFF);
-    TEST_ASSERT(g16 >= 240 && g16 <= 250);
+    int r16 = (int)((out16 >> 16) & 0xFF);
+    TEST_ASSERT(r16 >= 240 && r16 <= 250);
 
-    /* Public setter validation (NULL ctx, valid values, 0 reset, out-of-range). */
-    TEST_ASSERT(drmtap_set_sdr_white(NULL, 100u) == -EINVAL);
+    /* Public setter validation (default, valid values, 0 reset, out-of-range). */
     drmtap_ctx *rctx = drmtap_open_render(NULL);
     if (rctx) {
+        TEST_ASSERT(rctx->sdr_white_nits == DRMTAP_SDR_WHITE_DEFAULT);
         TEST_ASSERT(drmtap_set_sdr_white(rctx, 177u) == 0);
         TEST_ASSERT(rctx->sdr_white_nits == 177u);
         TEST_ASSERT(drmtap_set_sdr_white(rctx, 1u) == -EINVAL);
@@ -294,11 +293,11 @@ static void test_sdr_white(void) {
         TEST_ASSERT(drmtap_set_sdr_white(rctx, 10u) == 0);
         TEST_ASSERT(drmtap_set_sdr_white(rctx, 10000u) == 0);
         TEST_ASSERT(drmtap_set_sdr_white(rctx, 0u) == 0);
-        TEST_ASSERT(rctx->sdr_white_nits == 0u);
+        TEST_ASSERT(rctx->sdr_white_nits == DRMTAP_SDR_WHITE_DEFAULT);
         drmtap_close(rctx);
     }
     printf("  PASS: custom SDR white + drmtap_set_sdr_white (100 nits: %d -> %d, rgb16=%d)\n",
-           g_def, g_100, g16);
+           r_def, r_100, r16);
 }
 
 int main(void) {

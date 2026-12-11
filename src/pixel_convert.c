@@ -410,10 +410,9 @@ static int drmtap_deswizzle_impl(const void *src, void *dst,
 /* HDR10 (PQ / BT.2020) -> SDR (BT.709 / sRGB) tone mapping                  */
 /* ========================================================================= */
 
-/* BT.2408 reference graphics/diffuse white. HDR diffuse white sits here; this
- * is the luminance we map to SDR "1.0" so SDR-range content keeps its normal
- * brightness and only true highlights above it get rolled off. */
-#define DRMTAP_SDR_WHITE_NITS 203.0
+/* Tone-mapping normalizes linear light by sdr_white_nits (defaulting to
+ * DRMTAP_SDR_WHITE_DEFAULT, BT.2408 203 nits), so SDR-range content keeps its
+ * normal brightness and only true highlights above it get rolled off. */
 
 #define DRMTAP_PQ_LUT_N   1024    /* one entry per 10-bit code value */
 #define DRMTAP_PQ_LUT16_N 65536   /* one entry per 16-bit code value */
@@ -508,9 +507,9 @@ static void tonemap_rgb_linear(double r_lin, double g_lin, double b_lin,
     *b8 = to_srgb8(tonemap_softknee(b / sdr_white, peak_n));
 }
 
-/* Effective SDR reference white in nits (0 = BT.2408 default 203 nits). */
+/* Effective SDR reference white in nits (0 = DRMTAP_SDR_WHITE_DEFAULT). */
 static double hdr_sdr_white_nits(uint32_t sdr_white_nits) {
-    return (sdr_white_nits > 0) ? (double)sdr_white_nits : DRMTAP_SDR_WHITE_NITS;
+    return (double)(sdr_white_nits ? sdr_white_nits : DRMTAP_SDR_WHITE_DEFAULT);
 }
 
 /* content peak (nits) -> tone-curve peak in SDR-white units (default 1000). */

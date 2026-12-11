@@ -183,9 +183,11 @@ println!("{}x{} pixels captured", frame.width(), frame.height());
 >
 > By default HDR10 -> SDR tone-mapping normalizes SDR diffuse white to 203 nits
 > (BT.2408). Compositors such as KWin 6 scale SDR desktop content in HDR according
-> to the user's brightness slider (exposed via Wayland `wp_color_manager_v1`
-> `reference_white`); consumers that know the output's live SDR white can pass it
-> via `drmtap_set_sdr_white(ctx, nits)` (0 resets to 203 nits).
+> to the user's brightness slider (exposed as `reference_lum` in Wayland
+> `wp_image_description_info_v1.luminances` via `wp_color_management_output_v1`);
+> consumers that know the output's live SDR white can pass it via
+> `drmtap_set_sdr_white(ctx, nits)` (0 resets to 203 nits; in split capture, call
+> it on the converter context).
 >
 > **FP16 half-float scanouts** (`XRGB16161616F` and its BGR/alpha siblings) are
 > reduced to 8-bit sRGB when the scanout is linear — linear-light decode through
