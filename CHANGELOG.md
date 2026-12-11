@@ -8,20 +8,16 @@ could not reach 0.5.0 - so the shared line only actually holds from 0.5.1.
 
 ## [Unreleased]
 
-### Fixed: HDR -> SDR tone-mapping tracks live Wayland SDR reference white
+### Added: `drmtap_set_sdr_white()` for HDR10 -> SDR tone-mapping (ABI level 3)
 
-- Compositors such as KWin 6 scale SDR desktop content in HDR according to the user's
-  brightness slider, so SDR white in the scanout can sit well below 203 nits (e.g. 80-177
-  nits) and previously mapped to dim grey under hardcoded 203 nits.
-- On PQ HDR scanouts, libdrmtap now lazily connects to the Wayland display socket (pure
-  AF_UNIX wire client in `src/wl_color.h`, no `libwayland-client` dependency, skipped under
-  `AT_SECURE`) and reads each output's live `reference_white` from `wp_color_manager_v1`
-  (`wp_image_description_info_v1::luminances`), updating via `image_description_changed` with
-  a zero-timeout `poll()` per steady frame.
-- Both GPU (EGL single-plane and compose shaders) and CPU (`AR30`/`AB30`/`RGB16`) HDR
-  tone-mapping paths normalize to that reference white; when Wayland or
-  `wp_color_manager_v1` is absent, or when a render-only converter cannot unambiguously
-  match between conflicting outputs, tone-mapping falls back to 203 nits unchanged.
+- Added `drmtap_set_sdr_white(ctx, nits)` (and Rust `DrmTap::set_sdr_white()` /
+  `libdrmtap_sys::drmtap_set_sdr_white`, bumping `DRMTAP_ABI_LEVEL` to 3 while keeping
+  `oldest = 1`).
+- Accepts `0` (reset to BT.2408 default 203 nits) or `10..10000` nits, persists across
+  frames on both capture and render-only contexts, and drives both EGL shaders (`u_sdr_white`)
+  and CPU HDR tone-mapping paths (`AR30`/`AB30`/`RGB16`). Consumers that talk to the
+  compositor (e.g. Wayland `wp_color_manager_v1` `reference_white`) can pass the live SDR
+  white so dimming the HDR brightness slider does not turn captured SDR content dark grey.
 
 ### Fixed: garbage from a bit-6 swizzled Intel scanout read on the CPU
 

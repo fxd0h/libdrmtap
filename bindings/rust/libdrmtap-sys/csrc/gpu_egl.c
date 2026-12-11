@@ -1615,8 +1615,8 @@ static int egl_convert_impl(drmtap_ctx *ctx,
     {
         uint32_t mn = (ctx->cur_hdr_max_nits > 0)
                           ? ctx->cur_hdr_max_nits : 1000u;
-        float sdr_w = (ctx->cur_hdr_sdr_white > 0)
-                          ? (float)ctx->cur_hdr_sdr_white : 203.0f;
+        float sdr_w = (ctx->sdr_white_nits > 0)
+                          ? (float)ctx->sdr_white_nits : 203.0f;
         glUniform1f(glGetUniformLocation(state.program, "u_sdr_white"), sdr_w);
         glUniform1f(glGetUniformLocation(state.program, "u_peak_n"),
                     (float)((double)mn / (double)sdr_w));
@@ -1624,7 +1624,7 @@ static int egl_convert_impl(drmtap_ctx *ctx,
     if (hdr_on) {
         drmtap_debug_log(ctx, "EGL: HDR tone-map in shader (peak=%u nits, sdr_white=%u nits)",
                          ctx->cur_hdr_max_nits,
-                         ctx->cur_hdr_sdr_white ? ctx->cur_hdr_sdr_white : 203u);
+                         ctx->sdr_white_nits ? ctx->sdr_white_nits : 203u);
     }
 
     /* Fullscreen triangle strip.
@@ -2150,8 +2150,8 @@ static int egl_compose_impl(drmtap_ctx *ctx, const drmtap_layer_set *set,
     }
     {
         uint32_t mn = (ctx->cur_hdr_max_nits > 0) ? ctx->cur_hdr_max_nits : 1000u;
-        float sdr_w = (ctx->cur_hdr_sdr_white > 0)
-                          ? (float)ctx->cur_hdr_sdr_white : 203.0f;
+        float sdr_w = (ctx->sdr_white_nits > 0)
+                          ? (float)ctx->sdr_white_nits : 203.0f;
         glUniform1f(glGetUniformLocation(prog, "u_sdr_white"), sdr_w);
         glUniform1f(glGetUniformLocation(prog, "u_peak_n"),
                     (float)((double)mn / (double)sdr_w));

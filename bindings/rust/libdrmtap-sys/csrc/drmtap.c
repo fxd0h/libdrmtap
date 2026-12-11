@@ -31,7 +31,6 @@
 #include <xf86drmMode.h>
 
 #include "drmtap_internal.h"
-#include "wl_color.h"
 
 /* Kernel 6.6; define it so a build against older headers still declares it. */
 #ifndef DRM_CLIENT_CAP_CURSOR_PLANE_HOTSPOT
@@ -270,7 +269,7 @@ static void detect_driver(drmtap_ctx *ctx) {
 
 /* The library's ABI range. Kept apart from DRMTAP_ABI_LEVEL in the header on
  * purpose: test_abi and tools/check-version.sh fail when the two disagree. */
-#define DRMTAP_ABI_CURRENT_LIB 2u
+#define DRMTAP_ABI_CURRENT_LIB 3u
 #define DRMTAP_ABI_OLDEST_LIB  1u
 void drmtap_abi(uint32_t *current, uint32_t *oldest) {
     if (current) {
@@ -820,9 +819,6 @@ void drmtap_close(drmtap_ctx *ctx) {
     /* Stop helper if running */
     drmtap_helper_stop(ctx);
 
-    /* Close lazy Wayland color-management socket if open */
-    drmtap_wl_color_close(&ctx->wl_color);
-
     if (ctx->drm_fd >= 0) {
         close(ctx->drm_fd);
         ctx->drm_fd = -1;
@@ -890,5 +886,27 @@ static int drmtap_set_output_buffer_impl(drmtap_ctx *ctx, void *dst, size_t len)
     ctx->user_out = dst;
     ctx->user_out_len = len;
     drmtap_debug_log(ctx, "output buffer set: %p (%zu bytes)", dst, len);
+    return 0;
+}
+
+static int drmtap_set_sdr_white_impl(drmtap_ctx *ctx, uint32_t nits);
+/* Public entry: see drmtap_error_ensure (every error return leaves a message). */
+int drmtap_set_sdr_white(drmtap_ctx *ctx, uint32_t nits) {
+    unsigned mark = drmtap_error_mark(ctx);
+    return drmtap_error_ensure(ctx, mark, drmtap_set_sdr_white_impl(ctx, nits),
+                               "drmtap_set_sdr_white");
+}
+static int drmtap_set_sdr_white_impl(drmtap_ctx *ctx, uint32_t nits) {
+    if (!ctx) {
+        return -EINVAL;
+    }
+    if (nits != 0u && (nits < 10u || nits > 10000u)) {
+        drmtap_set_error(ctx, "sdr white %u nits out of range "
+                              "(0 = default 203, or 10..10000)", nits);
+        return -EINVAL;
+    }
+    ctx->sdr_white_nits = nits;
+    drmtap_debug_log(ctx, "HDR SDR white set: %u nits%s",
+                     nits ? nits : 203u, nits ? "" : " (default)");
     return 0;
 }

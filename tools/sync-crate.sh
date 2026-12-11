@@ -37,7 +37,6 @@ src/drmtap_internal.h:drmtap_internal.h
 src/wire.h:wire.h
 src/layers.h:layers.h
 src/layers_kms.h:layers_kms.h
-src/wl_color.h:wl_color.h
 "
 
 tmp="$(mktemp -d)"

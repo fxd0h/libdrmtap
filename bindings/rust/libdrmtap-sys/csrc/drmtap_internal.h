@@ -26,49 +26,6 @@
 #define DRMTAP_FRAME_ONE_LAYER 2
 #include "layers.h"
 
-/* Wayland color-management-v1 client state (methods live in src/wl_color.h). */
-#define DRMTAP_WL_COLOR_MAX_OUTPUTS  8
-#define DRMTAP_WL_COLOR_RX_CAP       4096
-
-typedef struct {
-    uint32_t global_name;
-    uint32_t global_ver;
-    uint32_t wl_output_id;
-    uint32_t cmo_id;
-    uint32_t desc_id;
-    uint32_t info_id;
-    uint32_t mode_w;
-    uint32_t mode_h;
-    uint32_t max_lum;
-    uint32_t target_max_lum;
-    uint32_t ref_white;
-    uint8_t  have_lum;
-    uint8_t  dirty;
-    uint32_t pend_max_lum;
-    uint32_t pend_target_max_lum;
-    uint32_t pend_ref_white;
-    uint8_t  pend_have_lum;
-    char     name[32];
-} drmtap_wl_color_output_t;
-
-typedef struct {
-    int      fd;
-    int      connected;
-    int      need_reconnect;
-    uint32_t next_id;
-    uint32_t registry_id;
-    uint32_t cm_global_name;
-    uint32_t cm_id;
-    uint32_t sync_id;
-    uint8_t  sync_done;
-    uint8_t  outputs_truncated;
-    uint32_t n_outputs;
-    drmtap_wl_color_output_t outputs[DRMTAP_WL_COLOR_MAX_OUTPUTS];
-    uint64_t retry_after_ms;
-    uint8_t  rx_buf[DRMTAP_WL_COLOR_RX_CAP];
-    size_t   rx_len;
-} drmtap_wl_color_t;
-
 /* ========================================================================= */
 /* Context structure (shared across modules)                                 */
 /* ========================================================================= */
@@ -272,8 +229,7 @@ struct drmtap_ctx {
     int      rot_prop_state;
     uint32_t cur_hdr_eotf;     /* DRMTAP_EOTF_* */
     uint32_t cur_hdr_max_nits; /* peak luminance, 0 = unknown */
-    uint32_t cur_hdr_sdr_white;/* SDR reference white (nits), 0 = default 203 */
-    char     cur_connector_name[32]; /* e.g. "DP-1" for Wayland output match */
+    uint32_t sdr_white_nits;   /* caller-set SDR white (drmtap_set_sdr_white), 0 = 203 */
     /* CRTC color-pipeline property-id cache (GAMMA_LUT, DEGAMMA_LUT, CTM) and
      * current-frame GAMMA_LUT payload for PQ HDR scanouts (KWin 6 renders
      * Gamma 2.2 into the plane and encodes PQ in the CRTC GAMMA_LUT). */
@@ -281,9 +237,6 @@ struct drmtap_ctx {
     int      logged_crtc_color_pipeline; /* said once when DEGAMMA_LUT or CTM is set */
     uint8_t  cur_has_gamma_lut;
     uint16_t cur_gamma_lut[DRMTAP_GAMMA_LUT_N * 3];
-    /* Lazy persistent Wayland wp_color_manager_v1 connection for live SDR
-     * reference white on PQ HDR outputs (src/wl_color.h). */
-    drmtap_wl_color_t wl_color;
 
     /* ── Multi-plane scanout (0.6.0) ── */
     /* Plane property ids of this device, looked up once (layers_kms.h). */

@@ -77,6 +77,7 @@ static int n_cursor(drmtap_ctx *c) { (void)c; return drmtap_get_cursor(NULL, &C)
 static int n_rotation(drmtap_ctx *c) { (void)c; uint32_t r; return drmtap_plane_rotation(NULL, &r); }
 static int n_refresh(drmtap_ctx *c) { (void)c; uint64_t a, b; return drmtap_crtc_refresh(NULL, &a, &b); }
 static int n_outbuf(drmtap_ctx *c) { (void)c; return drmtap_set_output_buffer(NULL, px, sizeof(px)); }
+static int n_sdr_white(drmtap_ctx *c) { (void)c; return drmtap_set_sdr_white(NULL, 100); }
 static int n_drm_fd(drmtap_ctx *c) { (void)c; return drmtap_drm_fd(NULL); }
 static int n_list_devices(drmtap_ctx *c) { (void)c; return drmtap_list_devices(DV, 0); }
 static int n_deswizzle(drmtap_ctx *c) { (void)c; return drmtap_deswizzle(NULL, px, 4, 4, 16, 16, 0, 64); }
@@ -97,6 +98,7 @@ static int r_cursor(drmtap_ctx *c) { return drmtap_get_cursor(c, &C); }
 static int r_rotation(drmtap_ctx *c) { uint32_t r; return drmtap_plane_rotation(c, &r); }
 static int r_refresh(drmtap_ctx *c) { uint64_t a, b; return drmtap_crtc_refresh(c, &a, &b); }
 static int r_outbuf_null(drmtap_ctx *c) { return drmtap_set_output_buffer(c, NULL, 16); }
+static int r_sdr_white_bad(drmtap_ctx *c) { return drmtap_set_sdr_white(c, 5); }
 static int r_convert_null(drmtap_ctx *c) { return drmtap_convert_dmabuf(c, NULL, &F); }
 static int r_convert_bad(drmtap_ctx *c) { drmtap_dmabuf_desc d; memset(&d, 0, sizeof(d)); d.dma_buf_fd = -1; d.width = 64; d.height = 64; return drmtap_convert_dmabuf(c, &d, &F); }
 static int r_convert_packet_bad(drmtap_ctx *c) { memset(px, 0x5a, sizeof(px)); return drmtap_convert_packet(c, px, sizeof(px), NULL, 0, &F); }
@@ -124,7 +126,7 @@ int main(void) {
         {"convert_dmabuf(NULL)", n_convert, 0}, {"grab_packet(NULL)", n_grab_packet, 0},
         {"convert_packet(NULL)", n_convert_packet, 0}, {"get_cursor(NULL)", n_cursor, 0},
         {"plane_rotation(NULL)", n_rotation, 0}, {"crtc_refresh(NULL)", n_refresh, 0},
-        {"set_output_buffer(NULL)", n_outbuf, 0}, {"drm_fd(NULL)", n_drm_fd, 0},
+        {"set_output_buffer(NULL)", n_outbuf, 0}, {"set_sdr_white(NULL)", n_sdr_white, 0}, {"drm_fd(NULL)", n_drm_fd, 0},
         {"list_devices(max 0)", n_list_devices, 0}, {"deswizzle(NULL src)", n_deswizzle, 0},
         {"convert_format(NULL src)", n_convert_format, 0}, {"tonemap_hdr10(NULL src)", n_tonemap, 0},
         {"diff_frames(NULL a)", n_diff, 0}, {"cursor_hotspot_valid(NULL)", n_hotspot, 0},
@@ -135,6 +137,7 @@ int main(void) {
         {"grab_packet(render ctx)", r_grab_packet, 1}, {"get_cursor(render ctx)", r_cursor, 1},
         {"plane_rotation(render ctx)", r_rotation, 1}, {"crtc_refresh(render ctx)", r_refresh, 1},
         {"set_output_buffer(render ctx, NULL)", r_outbuf_null, 1},
+        {"set_sdr_white(render ctx, out of range)", r_sdr_white_bad, 1},
         {"convert_dmabuf(render ctx, NULL desc)", r_convert_null, 1},
         {"convert_dmabuf(render ctx, fd -1)", r_convert_bad, 1},
         {"convert_packet(render ctx, garbage)", r_convert_packet_bad, 1},
