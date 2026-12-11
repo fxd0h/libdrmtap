@@ -34,6 +34,13 @@ could not reach 0.5.0 - so the shared line only actually holds from 0.5.1.
   packets carrying the LUT trailer require 0.6.2 or later on both exporter and converter
   (a 0.6.0/0.6.1 `drmtap_convert_packet()` rejects non-zero packet flags with `-EINVAL`).
 
+### Docs
+
+- README: the CRTC `GAMMA_LUT` handling, the HDR packet compatibility and the blend limitation
+  ([#78](https://github.com/fxd0h/libdrmtap/issues/78)), and an Acknowledgements section for the
+  people who reported, tested, reviewed and sent pull requests. The crate READMEs say the same
+  about the LUT; the `-sys` one also lists `AB30`/`XB30`, which it had left out.
+
 ## [0.6.1] - 2026-11-28
 
 A screen of ONE plane that is not the screen as it is came out the size of its buffer.
