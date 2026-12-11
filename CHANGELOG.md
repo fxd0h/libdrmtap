@@ -6,6 +6,34 @@ the `libdrmtap` wrapper crate all share ONE version. 0.5.0 declared that move an
 did not complete it - the wrapper still shipped 0.3.4 pinned to a `-sys` range that
 could not reach 0.5.0 - so the shared line only actually holds from 0.5.1.
 
+## [Unreleased]
+
+### Fixed: HDR -> SDR tone-mapping with a non-identity CRTC GAMMA_LUT
+
+- Compositors such as KWin 6 HDR render Gamma 2.2 into a 10-bit `AB30` scanout plane and
+  program the PQ OETF into the CRTC `GAMMA_LUT`. Previously libdrmtap fed pre-LUT plane
+  pixels straight into `pq_eotf()`, producing heavily oversaturated output.
+- On PQ HDR scanouts, libdrmtap now reads the CRTC `GAMMA_LUT` (caching CRTC color-pipeline
+  property IDs per CRTC, skipping `GAMMA_LUT` with a log-once message when `DEGAMMA_LUT` or
+  `CTM` is set, and ignoring identity LUTs), resamples it to 64 RGB16 entries, and applies it
+  before PQ EOTF on both GPU (EGL single-plane and multi-plane compose) and CPU (`AR30`/`AB30`/
+  `RGB16`) paths.
+- Helper-assisted grabs (`CMD_GRAB` and `CMD_GRAB_LAYERS`) read the CRTC `GAMMA_LUT` locally
+  from the library's own DRM fd (unprivileged KMS read), so no helper wire change is needed
+  and 0.6.0/0.6.1 helpers also get the fix.
+- `drmtap_grab_mapped_fast()` now refreshes connector HDR metadata and CRTC `GAMMA_LUT` on
+  every frame so live HDR/SDR switches take effect without reopening the context. On an SDR
+  desktop this increases per-frame ioctl count from ~25 to ~75 (measured wall-clock time for
+  1000 frames is unchanged).
+
+### Changed: HDR packet compatibility
+
+- `drmtap_grab_packet()` appends a 384-byte RGB16 `GAMMA_LUT` trailer (`DRMTAP_PKT_FLAG_GAMMA_LUT`,
+  flag `0x0001`, max four-layer packet 932 bytes) when a PQ HDR CRTC has a non-identity
+  `GAMMA_LUT`. SDR packets remain unchanged (flags `0`, compatible back to 0.6.0), while HDR
+  packets carrying the LUT trailer require 0.6.2 or later on both exporter and converter
+  (a 0.6.0/0.6.1 `drmtap_convert_packet()` rejects non-zero packet flags with `-EINVAL`).
+
 ## [0.6.1] - 2026-11-28
 
 A screen of ONE plane that is not the screen as it is came out the size of its buffer.

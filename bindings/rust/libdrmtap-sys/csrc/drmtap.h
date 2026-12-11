@@ -637,6 +637,11 @@ const char *drmtap_render_node(drmtap_ctx *ctx);
  * deswizzle of the fd (same pipeline as the in-process grab), which repeats the
  * same size check.
  *
+ * Note on HDR CRTC GAMMA_LUT: drmtap_dmabuf_desc is ABI-frozen and cannot carry
+ * a CRTC GAMMA_LUT. Compositors that render Gamma 2.2 into the scanout plane
+ * and apply the PQ OETF in the CRTC GAMMA_LUT (e.g. KWin 6 HDR) require the
+ * packet path (drmtap_grab_packet() + drmtap_convert_packet()).
+ *
  * @param ctx   Context from drmtap_open_render() (or any context with a
  *              usable EGL backend)
  * @param desc  Input frame descriptor (metadata from the exporter)
@@ -672,11 +677,13 @@ int drmtap_convert_dmabuf(drmtap_ctx *ctx, const drmtap_dmabuf_desc *desc,
  *              drmtap_convert_packet(rctx, bytes, len, fds, nfds, &frame);
  *              close the received fds.
  *
- * Both ends must run 0.6.0 or later. examples/packet_capture.c is a complete
- * two-process example.
+ * Both ends must run 0.6.0 or later for SDR packets; HDR packets carrying a
+ * CRTC GAMMA_LUT trailer (flag 0x0001) require 0.6.2 or later on both ends (an
+ * older drmtap_convert_packet() rejects non-zero packet flags with -EINVAL).
+ * examples/packet_capture.c is a complete two-process example.
  */
 
-/** Largest packet in bytes (a version-1 packet of four layers is 548). */
+/** Largest packet in bytes (a version-1 packet of four layers is 548, or 932 with a CRTC GAMMA_LUT trailer). */
 #define DRMTAP_PACKET_MAX_BYTES 1024
 /** Most fds a packet carries: four layers of up to four buffer objects. */
 #define DRMTAP_PACKET_MAX_FDS 16
