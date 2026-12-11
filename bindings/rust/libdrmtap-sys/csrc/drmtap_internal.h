@@ -61,6 +61,7 @@ typedef struct {
     uint32_t cm_id;
     uint32_t sync_id;
     uint8_t  sync_done;
+    uint8_t  outputs_truncated;
     uint32_t n_outputs;
     drmtap_wl_color_output_t outputs[DRMTAP_WL_COLOR_MAX_OUTPUTS];
     uint64_t retry_after_ms;

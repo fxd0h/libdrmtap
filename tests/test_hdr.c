@@ -526,8 +526,9 @@ static void test_wl_color_protocol(void) {
     drmtap_wl_color_pump(&st, 1000);
     TEST_ASSERT(drmtap_wl_color_lookup(&st, "DP-1", 0, 0, 0) == 115u);
 
-    /* Malformed frame size (< 8 bytes) disconnects cleanly instead of reading OOB. */
-    uint32_t bad[2] = { 1u, (4u << 16) | 0u };
+    /* Malformed frame size (< 8 bytes) on an otherwise ignored object/opcode
+     * isolates the framing check (must not collide with wl_display.error). */
+    uint32_t bad[2] = { 999u, (4u << 16) | 7u };
     mock_send_words(sv[1], bad, 2);
     drmtap_wl_color_pump(&st, 200);
     TEST_ASSERT(st.connected == 0);
@@ -543,13 +544,27 @@ static void test_wl_color_protocol(void) {
     st.connected = 1;
     st.fd = -1;
     st.n_outputs = 2;
+    snprintf(st.outputs[0].name, sizeof(st.outputs[0].name), "DP-1");
     st.outputs[0].mode_w = 3840; st.outputs[0].mode_h = 2160;
     st.outputs[0].max_lum = 418; st.outputs[0].ref_white = 177; st.outputs[0].have_lum = 1;
+    snprintf(st.outputs[1].name, sizeof(st.outputs[1].name), "DP-2");
     st.outputs[1].mode_w = 3840; st.outputs[1].mode_h = 2160;
     st.outputs[1].max_lum = 418; st.outputs[1].ref_white = 177; st.outputs[1].have_lum = 1;
     TEST_ASSERT(drmtap_wl_color_lookup(&st, NULL, 3840, 2160, 418) == 177u);
     st.outputs[1].ref_white = 120;
     TEST_ASSERT(drmtap_wl_color_lookup(&st, NULL, 3840, 2160, 418) == 0u);
+    /* Second plausible output lacking valid white still blocks unnamed lookup. */
+    st.outputs[1].have_lum = 0;
+    st.outputs[1].max_lum = 0;
+    st.outputs[1].ref_white = 0;
+    TEST_ASSERT(drmtap_wl_color_lookup(&st, NULL, 3840, 2160, 418) == 0u);
+    /* Truncated discovery blocks unnamed lookup, while exact connector match still works. */
+    st.outputs[1].have_lum = 1;
+    st.outputs[1].max_lum = 418;
+    st.outputs[1].ref_white = 177;
+    st.outputs_truncated = 1;
+    TEST_ASSERT(drmtap_wl_color_lookup(&st, NULL, 3840, 2160, 418) == 0u);
+    TEST_ASSERT(drmtap_wl_color_lookup(&st, "DP-1", 0, 0, 0) == 177u);
     printf("  PASS: Wayland wp_color_manager_v1 handshake, icc fd close, live update, matching\n");
 }
 

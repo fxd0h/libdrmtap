@@ -101,6 +101,7 @@ static inline void drmtap_wl_color_close(drmtap_wl_color_t *st) {
     st->cm_id = 0;
     st->sync_id = 0;
     st->sync_done = 0;
+    st->outputs_truncated = 0;
     st->n_outputs = 0;
     st->rx_len = 0;
 }
@@ -289,12 +290,15 @@ static inline int drmtap_wl_dispatch_msg(drmtap_wl_color_t *st,
             }
             if (strcmp(iface, "wp_color_manager_v1") == 0 && st->cm_global_name == 0) {
                 st->cm_global_name = gname;
-            } else if (strcmp(iface, "wl_output") == 0 && gver > 0 &&
-                       st->n_outputs < DRMTAP_WL_COLOR_MAX_OUTPUTS) {
-                drmtap_wl_color_output_t *o = &st->outputs[st->n_outputs++];
-                memset(o, 0, sizeof(*o));
-                o->global_name = gname;
-                o->global_ver = (gver >= 4u) ? 4u : gver;
+            } else if (strcmp(iface, "wl_output") == 0 && gver > 0) {
+                if (st->n_outputs < DRMTAP_WL_COLOR_MAX_OUTPUTS) {
+                    drmtap_wl_color_output_t *o = &st->outputs[st->n_outputs++];
+                    memset(o, 0, sizeof(*o));
+                    o->global_name = gname;
+                    o->global_ver = (gver >= 4u) ? 4u : gver;
+                } else {
+                    st->outputs_truncated = 1;
+                }
             }
         } else if (op == WL_REGISTRY_EVT_GLOBAL_REMOVE && plen >= 4u) {
             uint32_t gname = drmtap_wl_u32(payload);
@@ -346,9 +350,16 @@ static inline int drmtap_wl_dispatch_msg(drmtap_wl_color_t *st,
                 }
                 o->info_id = info_id;
             } else if (op == WP_IMGDESC_EVT_FAILED) {
-                (void)drmtap_wl_send_msg0(st->fd, o->desc_id, WP_IMGDESC_REQ_DESTROY,
-                                          deadline_ms);
+                uint32_t old_desc = o->desc_id;
                 o->desc_id = 0;
+                o->have_lum = 0;
+                o->ref_white = 0;
+                o->max_lum = 0;
+                o->target_max_lum = 0;
+                if (drmtap_wl_send_msg0(st->fd, old_desc, WP_IMGDESC_REQ_DESTROY,
+                                        deadline_ms) < 0) {
+                    return -1;
+                }
             }
             return 0;
         }
@@ -366,9 +377,12 @@ static inline int drmtap_wl_dispatch_msg(drmtap_wl_color_t *st,
                 o->have_lum = o->pend_have_lum;
                 o->info_id = 0; /* destructor event on compositor side */
                 if (o->desc_id != 0) {
-                    (void)drmtap_wl_send_msg0(st->fd, o->desc_id,
-                                              WP_IMGDESC_REQ_DESTROY, deadline_ms);
+                    uint32_t old_desc = o->desc_id;
                     o->desc_id = 0;
+                    if (drmtap_wl_send_msg0(st->fd, old_desc,
+                                            WP_IMGDESC_REQ_DESTROY, deadline_ms) < 0) {
+                        return -1;
+                    }
                 }
             }
             return 0;
@@ -472,18 +486,27 @@ static inline int drmtap_wl_has_pending_desc(const drmtap_wl_color_t *st) {
     return 0;
 }
 
+static inline int drmtap_wl_has_dirty(const drmtap_wl_color_t *st) {
+    for (uint32_t i = 0; i < st->n_outputs; i++) {
+        if (st->outputs[i].dirty) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static inline int drmtap_wl_wait_until(drmtap_wl_color_t *st,
                                        int wait_sync, int wait_descs,
                                        int collecting_globals,
                                        uint64_t deadline_ms) {
     for (;;) {
+        if (st->need_reconnect) {
+            return -1;
+        }
         int done_sync = !wait_sync || st->sync_done;
         int done_descs = !wait_descs || !drmtap_wl_has_pending_desc(st);
         if (done_sync && done_descs) {
             return 0;
-        }
-        if (st->need_reconnect) {
-            return -1;
         }
         uint64_t now = drmtap_wl_now_ms();
         if (now >= deadline_ms) {
@@ -605,7 +628,7 @@ static inline void drmtap_wl_color_pump(drmtap_wl_color_t *st, uint32_t refresh_
     pfd.events = POLLIN;
     pfd.revents = 0;
     int pr = poll(&pfd, 1, 0);
-    if (pr == 0) {
+    if (pr == 0 && !drmtap_wl_has_dirty(st) && !drmtap_wl_has_pending_desc(st)) {
         return;
     }
     if (pr < 0 || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
@@ -615,20 +638,24 @@ static inline void drmtap_wl_color_pump(drmtap_wl_color_t *st, uint32_t refresh_
     }
 
     uint64_t deadline = drmtap_wl_now_ms() + (uint64_t)refresh_ms;
-    for (;;) {
-        int rr = drmtap_wl_recv_once(st);
-        if (rr < 0) {
-            drmtap_wl_color_close(st);
-            st->retry_after_ms = drmtap_wl_now_ms() + DRMTAP_WL_COLOR_RETRY_MS;
-            return;
-        }
-        if (rr == 0) {
-            break;
-        }
-        if (drmtap_wl_process_buf(st, 0, deadline) < 0) {
-            drmtap_wl_color_close(st);
-            st->retry_after_ms = drmtap_wl_now_ms() + DRMTAP_WL_COLOR_RETRY_MS;
-            return;
+    if (pr > 0) {
+        for (;;) {
+            int rr = drmtap_wl_recv_once(st);
+            if (rr < 0) {
+                drmtap_wl_color_close(st);
+                st->retry_after_ms = drmtap_wl_now_ms() + DRMTAP_WL_COLOR_RETRY_MS;
+                return;
+            }
+            if (rr == 0) {
+                break;
+            }
+            if (drmtap_wl_process_buf(st, 0, deadline) < 0) {
+                int want_reconn = st->need_reconnect;
+                drmtap_wl_color_close(st);
+                st->retry_after_ms = want_reconn
+                    ? 0u : (drmtap_wl_now_ms() + DRMTAP_WL_COLOR_RETRY_MS);
+                return;
+            }
         }
     }
 
@@ -651,11 +678,12 @@ static inline void drmtap_wl_color_pump(drmtap_wl_color_t *st, uint32_t refresh_
             started = 1;
         }
     }
-    if (started || drmtap_wl_has_pending_desc(st)) {
-        if (drmtap_wl_wait_until(st, 0, 1, 0, deadline) < 0) {
-            drmtap_wl_color_close(st);
-            st->retry_after_ms = drmtap_wl_now_ms() + DRMTAP_WL_COLOR_RETRY_MS;
-        }
+    if ((started || drmtap_wl_has_pending_desc(st)) &&
+        drmtap_wl_wait_until(st, 0, 1, 0, deadline) < 0) {
+        int want_reconn = st->need_reconnect;
+        drmtap_wl_color_close(st);
+        st->retry_after_ms = want_reconn
+            ? 0u : (drmtap_wl_now_ms() + DRMTAP_WL_COLOR_RETRY_MS);
     }
 }
 
@@ -713,16 +741,17 @@ static inline uint32_t drmtap_wl_color_lookup(const drmtap_wl_color_t *st,
         return 0;
     }
 
-    /* Render-only contexts (packet / dmabuf conversion): narrow candidates
-     * conservatively without ever guessing between conflicting outputs. */
-    uint8_t cand[DRMTAP_WL_COLOR_MAX_OUTPUTS];
-    uint32_t count = 0;
-    for (uint32_t i = 0; i < n; i++) {
-        cand[i] = drmtap_wl_white_valid(&st->outputs[i]) ? 1u : 0u;
-        count += cand[i];
-    }
-    if (count == 0) {
+    /* Render-only contexts (packet / dmabuf conversion): narrow ALL tracked
+     * outputs conservatively before checking ref_white, so an output whose white
+     * is unavailable still participates in ambiguity checks. Refuse unnamed
+     * consensus if discovery dropped outputs beyond DRMTAP_WL_COLOR_MAX_OUTPUTS. */
+    if (st->outputs_truncated) {
         return 0;
+    }
+    uint8_t cand[DRMTAP_WL_COLOR_MAX_OUTPUTS];
+    uint32_t count = n;
+    for (uint32_t i = 0; i < n; i++) {
+        cand[i] = 1u;
     }
 
     /* Tier 2: filter by CRTC physical mode dimensions (including 90/270 rotate). */
@@ -743,17 +772,21 @@ static inline uint32_t drmtap_wl_color_lookup(const drmtap_wl_color_t *st,
         }
     }
 
-    /* Tier 3: filter by HDR peak luminance, or HDR headroom (max_lum > ref_white). */
+    /* Tier 3: filter by HDR peak luminance, or HDR headroom (max_lum > ref_white).
+     * Never eliminate an output whose luminance is unknown (!have_lum): it must
+     * remain in the ambiguity check below. */
     if (count > 1u && hdr_max_nits > 0) {
         uint32_t pcount = 0;
         for (uint32_t i = 0; i < n; i++) {
-            if (cand[i] && drmtap_wl_peak_matches(&st->outputs[i], hdr_max_nits)) {
+            if (cand[i] && (!st->outputs[i].have_lum ||
+                            drmtap_wl_peak_matches(&st->outputs[i], hdr_max_nits))) {
                 pcount++;
             }
         }
-        if (pcount > 0) {
+        if (pcount > 0 && pcount < count) {
             for (uint32_t i = 0; i < n; i++) {
-                if (cand[i] && !drmtap_wl_peak_matches(&st->outputs[i], hdr_max_nits)) {
+                if (cand[i] && st->outputs[i].have_lum &&
+                    !drmtap_wl_peak_matches(&st->outputs[i], hdr_max_nits)) {
                     cand[i] = 0;
                 }
             }
@@ -763,24 +796,29 @@ static inline uint32_t drmtap_wl_color_lookup(const drmtap_wl_color_t *st,
     if (count > 1u) {
         uint32_t hcount = 0;
         for (uint32_t i = 0; i < n; i++) {
-            if (cand[i] && st->outputs[i].max_lum > st->outputs[i].ref_white) {
+            if (cand[i] && (!st->outputs[i].have_lum ||
+                            st->outputs[i].max_lum > st->outputs[i].ref_white)) {
                 hcount++;
             }
         }
-        if (hcount > 0) {
+        if (hcount > 0 && hcount < count) {
             for (uint32_t i = 0; i < n; i++) {
-                if (cand[i] && st->outputs[i].max_lum <= st->outputs[i].ref_white) {
+                if (cand[i] && st->outputs[i].have_lum &&
+                    st->outputs[i].max_lum <= st->outputs[i].ref_white) {
                     cand[i] = 0;
                 }
             }
         }
     }
 
-    /* Consensus: return ref_white iff all remaining candidates agree. */
+    /* Consensus: every remaining plausible output must report the same valid white. */
     uint32_t white = 0;
     for (uint32_t i = 0; i < n; i++) {
         if (!cand[i]) {
             continue;
+        }
+        if (!drmtap_wl_white_valid(&st->outputs[i])) {
+            return 0;
         }
         if (white == 0) {
             white = st->outputs[i].ref_white;
@@ -796,7 +834,9 @@ static inline int drmtap_wl_open_socket(void) {
         return -1;
     }
     const char *disp = secure_getenv("WAYLAND_DISPLAY");
-    if (!disp || disp[0] == '\0') {
+    if (!disp) {
+        disp = "wayland-0";
+    } else if (disp[0] == '\0') {
         return -1;
     }
     struct sockaddr_un addr;
