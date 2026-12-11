@@ -59,6 +59,7 @@
 
 #include "drmtap_internal.h"
 #include "layers_kms.h"
+#include "wl_color.h"
 #include <drm_fourcc.h>
 
 _Static_assert(DRMTAP_PACKET_MAX_BYTES >= DRMTAP_PKT_MAX_LEN,
@@ -194,7 +195,9 @@ static void read_crtc_gamma_lut(drmtap_ctx *ctx, uint32_t crtc_id) {
 static void read_hdr_metadata_direct(drmtap_ctx *ctx, uint32_t crtc_id) {
     ctx->cur_hdr_eotf = 0;
     ctx->cur_hdr_max_nits = 0;
+    ctx->cur_hdr_sdr_white = 0;
     ctx->cur_has_gamma_lut = 0;
+    ctx->cur_connector_name[0] = '\0';
     if (crtc_id == 0) {
         return;
     }
@@ -215,6 +218,9 @@ static void read_hdr_metadata_direct(drmtap_ctx *ctx, uint32_t crtc_id) {
         if (conn->connection == DRM_MODE_CONNECTED &&
             connector_crtc_atomic(ctx->drm_fd, conn->connector_id) == crtc_id) {
             conn_id = conn->connector_id;
+            snprintf(ctx->cur_connector_name, sizeof(ctx->cur_connector_name), "%s-%u",
+                     drmtap_connector_type_name(conn->connector_type),
+                     conn->connector_type_id);
         }
         drmModeFreeConnector(conn);
     }
@@ -255,8 +261,13 @@ static void read_hdr_metadata_direct(drmtap_ctx *ctx, uint32_t crtc_id) {
     }
     drmModeFreeObjectProperties(props);
     if (ctx->cur_hdr_eotf == DRMTAP_EOTF_PQ) {
-        drmtap_debug_log(ctx, "direct: HDR scanout eotf=%u peak=%u nits",
-                         ctx->cur_hdr_eotf, ctx->cur_hdr_max_nits);
+        ctx->cur_hdr_sdr_white = drmtap_wl_color_sdr_white(
+            &ctx->wl_color,
+            ctx->cur_connector_name[0] ? ctx->cur_connector_name : NULL,
+            0u, 0u, ctx->cur_hdr_max_nits);
+        drmtap_debug_log(ctx, "direct: HDR scanout eotf=%u peak=%u nits sdr_white=%u nits",
+                         ctx->cur_hdr_eotf, ctx->cur_hdr_max_nits,
+                         ctx->cur_hdr_sdr_white ? ctx->cur_hdr_sdr_white : 203u);
     }
     read_crtc_gamma_lut(ctx, crtc_id);
 }
@@ -1303,6 +1314,12 @@ static int helper_layers(drmtap_ctx *ctx, drmtap_layer_set *s) {
     }
     ctx->cur_hdr_eotf = s->hdr_eotf;
     ctx->cur_hdr_max_nits = s->hdr_max_nits;
+    ctx->cur_hdr_sdr_white = (s->hdr_eotf == DRMTAP_EOTF_PQ)
+        ? drmtap_wl_color_sdr_white(
+              &ctx->wl_color,
+              ctx->cur_connector_name[0] ? ctx->cur_connector_name : NULL,
+              s->crtc_w, s->crtc_h, s->hdr_max_nits)
+        : 0u;
     /* CMD_GRAB_LAYERS does not carry a CRTC GAMMA_LUT on the wire; read it
      * from our own DRM fd (unprivileged KMS read) so any 0.6.0+ helper gets
      * the LUT without extending the helper protocol. */
@@ -1876,6 +1893,13 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
          * (and clear any stale LUT) from our own DRM fd (unprivileged KMS read). */
         ctx->cur_hdr_eotf = hresult.wire.hdr_eotf;
         ctx->cur_hdr_max_nits = hresult.wire.hdr_max_nits;
+        ctx->cur_hdr_sdr_white = (hresult.wire.hdr_eotf == DRMTAP_EOTF_PQ)
+            ? drmtap_wl_color_sdr_white(
+                  &ctx->wl_color,
+                  ctx->cur_connector_name[0] ? ctx->cur_connector_name : NULL,
+                  hresult.wire.width, hresult.wire.height,
+                  hresult.wire.hdr_max_nits)
+            : 0u;
         read_crtc_gamma_lut(ctx, ctx->crtc_id);
 
         /* The helper validates its own geometry, but it sends it over the wire —
@@ -2287,7 +2311,7 @@ static int reduce_linear_to_xrgb8888(drmtap_ctx *ctx, void *data,
         if (hdr) {
             ret = drmtap_tonemap_hdr10_lut(data, out,
                     frame->width, frame->height, frame->stride, dst_stride,
-                    fmt, ctx->cur_hdr_max_nits, glut);
+                    fmt, ctx->cur_hdr_max_nits, glut, ctx->cur_hdr_sdr_white);
         } else {
             ret = drmtap_convert_format(data, out,
                     frame->width, frame->height, frame->stride, dst_stride,
@@ -2297,7 +2321,8 @@ static int reduce_linear_to_xrgb8888(drmtap_ctx *ctx, void *data,
         int bgr = (fmt == DRMTAP_FMT_XB48 || fmt == DRMTAP_FMT_AB48);
         ret = drmtap_convert_rgb16_lut(data, out,
                 frame->width, frame->height, frame->stride, dst_stride,
-                bgr, ctx->cur_hdr_eotf, ctx->cur_hdr_max_nits, glut);
+                bgr, ctx->cur_hdr_eotf, ctx->cur_hdr_max_nits, glut,
+                ctx->cur_hdr_sdr_white);
     } else {
         /* Half-float FP16 (XR4H family): linear-light decode + sRGB re-encode. */
         int bgr = (fmt == DRMTAP_FMT_XB4H || fmt == DRMTAP_FMT_AB4H);
@@ -2563,7 +2588,8 @@ static int gpu_auto_process(drmtap_ctx *ctx, void *data,
                         frame->width, frame->height,
                         frame->stride, frame->stride,
                         frame->format, ctx->cur_hdr_max_nits,
-                        ctx->cur_has_gamma_lut ? ctx->cur_gamma_lut : NULL);
+                        ctx->cur_has_gamma_lut ? ctx->cur_gamma_lut : NULL,
+                        ctx->cur_hdr_sdr_white);
                 } else {
                     drmtap_debug_log(ctx,
                         "auto-process: SDR 10-bit AR30 -> 8-bit XRGB8888");
@@ -3411,18 +3437,23 @@ static uint32_t format_min_bpp(uint32_t fourcc) {
 
 static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc *desc,
                           uint8_t has_gamma_lut, const uint16_t *gamma_lut,
-                          drmtap_frame_info *frame);
+                          uint32_t sdr_white_nits, drmtap_frame_info *frame);
 /* Public entry: see drmtap_error_ensure (every error return leaves a message). */
 int drmtap_convert_dmabuf(drmtap_ctx *ctx, const drmtap_dmabuf_desc *desc,
                           drmtap_frame_info *frame) {
     unsigned mark = drmtap_error_mark(ctx);
+    uint32_t sdr_white = (ctx && desc && desc->hdr_eotf == DRMTAP_EOTF_PQ)
+        ? drmtap_wl_color_sdr_white(&ctx->wl_color, NULL, desc->width, desc->height,
+                                    desc->hdr_max_nits)
+        : 0u;
     return drmtap_error_ensure(ctx, mark,
-                               drmtap_convert_dmabuf_impl(ctx, desc, 0, NULL, frame),
+                               drmtap_convert_dmabuf_impl(ctx, desc, 0, NULL,
+                                                          sdr_white, frame),
                                "drmtap_convert_dmabuf");
 }
 static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc *desc,
                           uint8_t has_gamma_lut, const uint16_t *gamma_lut,
-                          drmtap_frame_info *frame) {
+                          uint32_t sdr_white_nits, drmtap_frame_info *frame) {
     if (!ctx || !desc || !frame) {
         return -EINVAL;
     }
@@ -3470,6 +3501,7 @@ static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc 
     }
     ctx->cur_hdr_eotf = desc->hdr_eotf;
     ctx->cur_hdr_max_nits = desc->hdr_max_nits;
+    ctx->cur_hdr_sdr_white = sdr_white_nits;
     ctx->cur_has_gamma_lut = (has_gamma_lut && gamma_lut) ? 1u : 0u;
     if (ctx->cur_has_gamma_lut) {
         memcpy(ctx->cur_gamma_lut, gamma_lut, sizeof(ctx->cur_gamma_lut));
@@ -4006,7 +4038,8 @@ static int convert_one_layer(drmtap_ctx *ctx, const drmtap_layer_set *s, uint32_
     d.hdr_eotf = s->hdr_eotf;
     d.hdr_max_nits = s->hdr_max_nits;
     return drmtap_convert_dmabuf_impl(ctx, &d, s->has_gamma_lut,
-                                      s->has_gamma_lut ? s->gamma_lut : NULL, frame);
+                                      s->has_gamma_lut ? s->gamma_lut : NULL,
+                                      ctx->cur_hdr_sdr_white, frame);
 }
 
 static int drmtap_convert_packet_impl(drmtap_ctx *ctx, const void *bytes, size_t len,
@@ -4047,6 +4080,10 @@ static int drmtap_convert_packet_impl(drmtap_ctx *ctx, const void *bytes, size_t
     }
     ctx->cur_hdr_eotf = s.hdr_eotf;
     ctx->cur_hdr_max_nits = s.hdr_max_nits;
+    ctx->cur_hdr_sdr_white = (s.hdr_eotf == DRMTAP_EOTF_PQ)
+        ? drmtap_wl_color_sdr_white(&ctx->wl_color, NULL, s.crtc_w, s.crtc_h,
+                                    s.hdr_max_nits)
+        : 0u;
     ctx->cur_has_gamma_lut = s.has_gamma_lut;
     if (s.has_gamma_lut) {
         memcpy(ctx->cur_gamma_lut, s.gamma_lut, sizeof(ctx->cur_gamma_lut));

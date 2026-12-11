@@ -181,6 +181,14 @@ println!("{}x{} pixels captured", frame.width(), frame.height());
 > no room for it, so `drmtap_grab_desc()` + `drmtap_convert_dmabuf()` convert such a
 > screen without it.
 >
+> When a Wayland compositor advertises `wp_color_manager_v1` (KWin 6.3+, Mutter 48+)
+> and the process runs in the user session (not `AT_SECURE`), libdrmtap reads the
+> output's live SDR reference white luminance over the Wayland socket (no
+> `libwayland-client` dependency) and normalizes HDR10 -> SDR tone-mapping to it
+> instead of hardcoded 203 nits, so lowering the desktop HDR brightness slider does
+> not turn captured SDR windows dark grey. When unavailable or ambiguous on a
+> render-only context, it falls back to 203 nits.
+>
 > **FP16 half-float scanouts** (`XRGB16161616F` and its BGR/alpha siblings) are
 > reduced to 8-bit sRGB when the scanout is linear — linear-light decode through
 > the sRGB OETF, not HDR tone-mapped (values above 1.0 clip to white).

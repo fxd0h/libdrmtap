@@ -31,6 +31,7 @@
 #include <xf86drmMode.h>
 
 #include "drmtap_internal.h"
+#include "wl_color.h"
 
 /* Kernel 6.6; define it so a build against older headers still declares it. */
 #ifndef DRM_CLIENT_CAP_CURSOR_PLANE_HOTSPOT
@@ -818,6 +819,9 @@ void drmtap_close(drmtap_ctx *ctx) {
 
     /* Stop helper if running */
     drmtap_helper_stop(ctx);
+
+    /* Close lazy Wayland color-management socket if open */
+    drmtap_wl_color_close(&ctx->wl_color);
 
     if (ctx->drm_fd >= 0) {
         close(ctx->drm_fd);
