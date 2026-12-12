@@ -146,7 +146,7 @@ for (int y = 0; y < height; y++) {
 > the conversion does a real transfer: PQ (ST 2084) decode → BT.2020 → BT.709 gamut → a peak-aware
 > highlight curve → sRGB → 8-bit, for `AR30`/`XR30` and 16-bit `XR48`/`AR48`, in both the CPU and
 > the EGL (tiled) paths. A plain SDR 10-bit scanout (same fourcc) gets a straight bit-depth
-> reduction instead. `P010` (overlay-video YUV) and HLG are not tone-mapped.
+> reduction instead. Since 0.6.2 HLG is tone-mapped too (BT.2100 OOTF), and `P010` (overlay-video YUV) is decoded and tone-mapped on the GPU (EGL only).
 
 ---
 

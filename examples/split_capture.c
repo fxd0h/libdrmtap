@@ -30,6 +30,8 @@
  *
  * The descriptor has no room for the CRTC GAMMA_LUT either, so a KWin 6 HDR screen
  * (PQ curve in the GAMMA_LUT) converts oversaturated here; the packet carries it.
+ * On an HDR screen set the compositor SDR white with drmtap_set_sdr_white() on the
+ * converter context; the descriptor does not carry it.
  *
  * Run it on a box with an active scanout. It SKIPs cleanly (exit 0) when no
  * capture device / render node is present.

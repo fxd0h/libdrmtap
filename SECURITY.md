@@ -182,7 +182,11 @@ otherwise hand the descriptor's width/height/stride/offset straight to
 - bounds the read against the buffer size — `offsets[0] + pitches[0] * height`
   must fit the real fd size (via `lseek`, reliable across kernels unlike
   `fstat`, which reports 0 for a dma-buf before Linux 5.3) — and **fails closed**
-  (returns `-EINVAL`) when the size cannot be determined.
+  (returns `-EINVAL`) when the size cannot be determined;
+- on i915 the CPU fallback imports the fd into a DRM file of its own and asks
+  `GET_TILING`; a bit-6 swizzled tiled buffer is read through a GTT mapping only
+  when `GET_CACHING` says uncached (a GTT fault on a snooped object is a `SIGBUS`),
+  and a tiled buffer that cannot be imported is refused (0.6.2).
 
 A descriptor that claims a frame larger than its fd actually backs therefore
 returns `-EINVAL` instead of faulting the converter with `SIGBUS` (a
@@ -256,7 +260,7 @@ Do not read the above as more locked down than it is:
   helper compromised through a memory bug could take master (it holds
   CAP_SYS_ADMIN) and reach a modeset. A possible future hardening is a short
   deny-list of the core state-changing commands (stable numbers, driver
-  independent) that keeps `DROP_MASTER`, which the helper uses; it is not in 0.6.0.
+  independent) that keeps `DROP_MASTER`, which the helper uses; it is not implemented (0.6.2).
 - **A world-executable setcap helper on a multi-user host is a real
   consideration.** Anyone who can execute the binary gets a process holding
   `CAP_SYS_ADMIN` (confined by seccomp, and the `SO_PEERCRED` check stops them

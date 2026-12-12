@@ -2303,10 +2303,10 @@ cleanup:
 
 /* Reduce a LINEAR high-bit-depth scanout (10-bit AR30/XR30 or 16-bit
  * XR48/AR48/XB48/AB48) to 8-bit XRGB8888, tone-mapping when the connector
- * reports HDR (PQ). Output lands in ctx->deswizzle_buf and frame is repointed
- * at it. Returns 1 if it converted, 0 if the format is already 8-bit (caller
- * returns the data as-is), <0 on error. P010 (10-bit YUV overlay video, not the
- * primary desktop scanout) is intentionally not handled — documented limitation. */
+ * reports HDR (PQ or HLG). Output lands in ctx->deswizzle_buf and frame is
+ * repointed at it. Returns 1 if it converted, 0 if the format is already 8-bit
+ * (caller returns the data as-is), <0 on error. YUV such as P010 is not decoded
+ * here, only on the GPU. */
 static int reduce_linear_to_xrgb8888(drmtap_ctx *ctx, void *data,
                                      drmtap_frame_info *frame) {
     uint32_t fmt = frame->format;

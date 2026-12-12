@@ -297,8 +297,9 @@ int main(int argc, char **argv) {
     uint32_t abi_cur = 0, abi_old = 0;
     drmtap_abi(&abi_cur, &abi_old);
     if (abi_old > DRMTAP_ABI_LEVEL || abi_cur < (g_sdr_white ? 3u : 2u)) {
-        printf("  SKIP: library ABI levels %u..%u do not serve the packet API "
-               "(built for level %d)\n", abi_old, abi_cur, DRMTAP_ABI_LEVEL);
+        printf("  SKIP: library ABI levels %u..%u do not serve the %s "
+               "(built for level %d)\n", abi_old, abi_cur,
+               abi_cur >= 2 ? "SDR white setting" : "packet API", DRMTAP_ABI_LEVEL);
         return 0;
     }
     printf("  library ABI levels %u..%u, built for %d\n", abi_old, abi_cur, DRMTAP_ABI_LEVEL);
