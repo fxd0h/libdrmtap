@@ -13,7 +13,8 @@
  *
  * Runs without scanout hardware: argument validation runs everywhere; the
  * pixel tests run on the CPU path (DRMTAP_NO_EGL), and test_hdr_pq_xr30 runs a
- * second time with EGL allowed, which takes the shader when EGL is available.
+ * second time with EGL allowed, which tries the shader (an import EGL refuses
+ * falls back to the CPU, so that run does not prove the shader ran).
  * Prints SKIP and exits clean when no render node / DRM device exists.
  */
 
