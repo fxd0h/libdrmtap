@@ -2331,15 +2331,16 @@ static int reduce_linear_to_xrgb8888(drmtap_ctx *ctx, void *data,
         return b;
     }
     uint32_t dst_stride = frame->width * 4u;
-    int hdr = (ctx->cur_hdr_eotf == DRMTAP_EOTF_PQ);
+    int hdr = (ctx->cur_hdr_eotf == DRMTAP_EOTF_PQ || ctx->cur_hdr_eotf == DRMTAP_EOTF_HLG);
     int ret;
 
     const uint16_t *glut = (hdr && ctx->cur_has_gamma_lut) ? ctx->cur_gamma_lut : NULL;
     if (is_ar30) {
         if (hdr) {
-            ret = drmtap_tonemap_hdr10_lut(data, out,
+            ret = drmtap_tonemap_hdr_lut(data, out,
                     frame->width, frame->height, frame->stride, dst_stride,
-                    fmt, ctx->cur_hdr_max_nits, glut, ctx->sdr_white_nits);
+                    fmt, ctx->cur_hdr_max_nits, glut, ctx->sdr_white_nits,
+                    ctx->cur_hdr_eotf);
         } else {
             ret = drmtap_convert_format(data, out,
                     frame->width, frame->height, frame->stride, dst_stride,
@@ -2607,17 +2608,18 @@ static int gpu_auto_process(drmtap_ctx *ctx, void *data,
                 frame->format == DRMTAP_FMT_XB30 ||
                 frame->format == DRMTAP_FMT_AB30) {
                 int conv;
-                if (ctx->cur_hdr_eotf == DRMTAP_EOTF_PQ) {
+                if (ctx->cur_hdr_eotf == DRMTAP_EOTF_PQ ||
+                    ctx->cur_hdr_eotf == DRMTAP_EOTF_HLG) {
                     drmtap_debug_log(ctx,
-                        "auto-process: HDR10 AR30 -> tone-map to SDR (peak=%u)",
-                        ctx->cur_hdr_max_nits);
-                    conv = drmtap_tonemap_hdr10_lut(
+                        "auto-process: HDR AR30 (eotf %u) -> tone-map to SDR (peak=%u)",
+                        ctx->cur_hdr_eotf, ctx->cur_hdr_max_nits);
+                    conv = drmtap_tonemap_hdr_lut(
                         out, out,
                         frame->width, frame->height,
                         frame->stride, frame->stride,
                         frame->format, ctx->cur_hdr_max_nits,
                         ctx->cur_has_gamma_lut ? ctx->cur_gamma_lut : NULL,
-                        ctx->sdr_white_nits);
+                        ctx->sdr_white_nits, ctx->cur_hdr_eotf);
                 } else {
                     drmtap_debug_log(ctx,
                         "auto-process: SDR 10-bit AR30 -> 8-bit XRGB8888");

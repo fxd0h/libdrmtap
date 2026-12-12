@@ -1127,6 +1127,36 @@ static void test_convert_packet(void) {
                 }
             }
         }
+        /* HLG on the GPU: an XR24 grey 0xbf (code 0.749) on an HLG screen of 1000 nits
+         * is the BT.2408 reference white, ~244, the same as the CPU path; at 400 nits
+         * ~187. Whole CRTC (the single plane shader) and placed (the compose path). */
+        {
+            int hfd = make_buf(ctrl, 32, 16, 0xffbfbfbfu, 0);
+            for (int placed = 0; placed < 2 && hfd >= 0; placed++) {
+                for (int lw400 = 0; lw400 < 2; lw400++) {
+                    drmtap_layer_set n;
+                    memset(&n, 0, sizeof(n));
+                    n.crtc_w = placed ? W : 32; n.crtc_h = placed ? H : 16;
+                    n.count = 1; n.lit = 1; n.nfds = 1; n.fds[0] = hfd;
+                    n.hdr_eotf = DRMTAP_EOTF_HLG; n.hdr_max_nits = lw400 ? 400 : 1000;
+                    n.layers[0] = mk_layer(14, 32, 16, placed ? 16 : 0, placed ? 8 : 0, 32, 16, 0);
+                    n.layers[0].fb_id = 4300 + placed * 2 + lw400;
+                    n.layers[0].flags = DRMTAP_LAYER_FLAG_PRIMARY;
+                    static uint8_t hout[W * H * 4];
+                    r = convert(ctx, &n, &f, hout, sizeof(hout));
+                    uint32_t cx = placed ? 32 : 16, cy = placed ? 16 : 8;
+                    const uint8_t *px = hout + ((size_t)cy * f.width + cx) * 4;
+                    int want = lw400 ? 187 : 244;
+                    check(r == 0 && abs((int)px[2] - want) <= 3 && abs((int)px[1] - want) <= 3 &&
+                          abs((int)px[0] - want) <= 3,
+                          lw400 ? (placed ? "HLG placed, 400 nits: grey 0.75 -> ~187"
+                                          : "HLG whole CRTC, 400 nits: grey 0.75 -> ~187")
+                                : (placed ? "HLG placed, 1000 nits: grey 0.75 -> ~244 (reference white)"
+                                          : "HLG whole CRTC, 1000 nits: grey 0.75 -> ~244 (reference white)"));
+                }
+            }
+            if (hfd >= 0) close(hfd);
+        }
         /* One layer larger than the CRTC, hanging off the left edge, not scaled: it
          * covers the screen but is not the screen, so it is composed to W x H (0.6.1;
          * 0.6.0 returned the whole W+16 buffer). */
