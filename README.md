@@ -92,7 +92,7 @@ println!("{}x{} pixels captured", frame.width(), frame.height());
 | Privileged helper (setcap, no root) | ✅ Verified |
 | Security hardening (cap drop + seccomp) | ✅ Implemented |
 | EGL/GLES2 GPU-universal detiling | ✅ Implemented (primary, all GPUs) |
-| Intel (i915/xe) X/Y-tiled deswizzle | ✅ CPU fallback |
+| Intel (i915/xe) X/Y-tiled deswizzle | ✅ CPU fallback. A bit-6 swizzled scanout (i915 up to gen7) is read through the GTT (0.6.2) on two paths, see Known Limitations; not measured on such a machine |
 | AMD (amdgpu) deswizzle | ⛔ EGL only — no CPU decoder, fails closed |
 | Nvidia (nvidia-drm) blocklinear deswizzle | ⛔ EGL only — there is no CPU decoder; the CPU path returns `-ENOTSUP` (0.5.3) |
 | HDR10 and HLG → SDR tone-map (AR30/XR30/AB30/XB30, XR48/AR48/XB48/AB48, P010 on the GPU) | ✅ Implemented. HLG and P010 since 0.6.2, checked with synthetic buffers. The CRTC `GAMMA_LUT` a compositor such as KWin 6 programs in HDR is applied before the PQ decode (0.6.2), verified on i915 with an `AB30` + PQ scanout. Windows on their own planes are blended before the tone-map, like the display does (0.6.2). SDR white is 203 nits unless the caller passes the compositor value with `drmtap_set_sdr_white()` (0.6.2) |
@@ -191,7 +191,7 @@ println!("{}x{} pixels captured", frame.width(), frame.height());
 > no room for it, so `drmtap_grab_desc()` + `drmtap_convert_dmabuf()` convert such a
 > screen without it.
 >
-> By default HDR10 -> SDR tone-mapping normalizes SDR diffuse white to 203 nits
+> By default HDR -> SDR tone-mapping (PQ and HLG) normalizes SDR diffuse white to 203 nits
 > (BT.2408). Compositors such as KWin 6 scale SDR desktop content in HDR according
 > to the user's brightness slider (exposed as `reference_lum` in Wayland
 > `wp_image_description_info_v1.luminances` via `wp_color_management_output_v1`);
@@ -445,7 +445,7 @@ Every existing project is either a complete application, a plugin, or PipeWire-b
 │      (RustDesk, Sunshine, VNC, custom)          │
 ├─────────────────────────────────────────────────┤
 │              libdrmtap.h                        │
-│          Public API — 32 functions              │
+│          Public API — 34 functions              │
 ├─────────────────────────────────────────────────┤
 │                                                 │
 │  ┌────────────┐  ┌─────────┐  ┌──────────────┐  │
@@ -509,9 +509,10 @@ libdrmtap uses a **dual-path** approach for GPU-tiled framebuffers:
   - A composed frame is in screen orientation (`drmtap_plane_rotation()` answers `ROTATE_0` for it), and its `fb_id` is the primary plane's, not a content key.
   - Composing needs the EGL backend. Without it (`-Degl=disabled`, no libEGL, or a setuid or file-capability process) the CPU composes only linear 8-bit RGB planes with no rotation.
   - When a frame of several planes cannot be composed (no EGL and a plane the CPU cannot read, an import the driver refuses, more than four lit planes, a `drmtap-helper` older than 0.6.0) it is captured from **one plane**, said once in the debug log: the primary plane when it covers the screen (windows on other planes are missing), or, when the primary is a window under the desktop (an underlay), the topmost plane that covers the screen (the desktop, the window shows as its transparent hole). If no plane covers the screen there is no frame: the call returns its error with a message. What each call then returns: `drmtap_grab()`, `drmtap_grab_mapped()` and `drmtap_grab_mapped_fast()` that plane's buffer at its own size; `drmtap_grab_packet()` with more than four lit planes a one-layer packet of it; `drmtap_convert_packet()` that layer at its buffer size, unrotated, with its rotation answered by `drmtap_plane_rotation()` on the converting context. Through the helper the covering plane of an underlay needs `CMD_GRAB_LAYERS`, so with a helper older than 0.6.0, or more than four lit planes, those calls return `-EAGAIN` for as long as the underlay lasts.
-  - Up to four planes per frame. HDR (PQ) comes from the connector and applies to every plane, there is no per-plane colour pipeline here. When the GL driver supports a renderable FP16 or RGB10_A2 target, HDR planes are blended in their framebuffer encoding first and the CRTC `GAMMA_LUT` + PQ decode + tone-map run once on the blended result. On drivers without a renderable high-bit-depth FBO it falls back to applying the LUT and tone-map per layer before blending, so partly transparent windows over an HDR desktop still come out somewhat off there ([#78](https://github.com/fxd0h/libdrmtap/issues/78)); opaque planes are not affected. Plane rotation and YUV planes follow the kernel definitions and are tested on the GPU with synthetic buffers, but no compositor here put one on screen (KWin used `rotate-0` RGB planes, and decoded NV12/P010 video stayed composited).
+  - Up to four planes per frame. HDR (PQ or HLG) comes from the connector and applies to every plane, there is no per-plane colour pipeline here. When the GL driver supports a renderable FP16 or RGB10_A2 target, HDR planes are blended in their framebuffer encoding first and the CRTC `GAMMA_LUT` + PQ decode + tone-map run once on the blended result. On drivers without a renderable high-bit-depth FBO it falls back to applying the LUT and tone-map per layer before blending, so partly transparent windows over an HDR desktop still come out somewhat off there ([#78](https://github.com/fxd0h/libdrmtap/issues/78)); opaque planes are not affected. Plane rotation and YUV planes follow the kernel definitions and are tested on the GPU with synthetic buffers, but no compositor here put one on screen (KWin used `rotate-0` RGB planes, and decoded NV12/P010 video stayed composited).
   - A split capture of several planes needs 0.6.0 on both ends: a 0.5 converter cannot read a packet (use `drmtap_grab_desc()` there). An HDR packet that carries a CRTC `GAMMA_LUT` needs 0.6.2 on both ends: a 0.6.0 or 0.6.1 converter rejects it with `-EINVAL`. SDR packets are unchanged. The rotation of a converted frame is the converting context's answer, after each convert.
   - Multi-plane capture was measured on Intel (i915) with KWin 6.8.2 only; amdgpu, nvidia, mutter and wlroots overlay use are not measured.
+- **Bit-6 swizzle on old Intel without EGL.** On i915 up to gen7 the memory controller can swap address bit 6 of a tiled buffer, and the CPU detile does not undo it. Since 0.6.2 `drmtap_grab_mapped()` in a process that captures directly, and the CPU fallback of `drmtap_convert_dmabuf()` / `drmtap_convert_packet()` (the path RustDesk uses), read such a buffer through a GTT mapping or fail with an error. `drmtap_grab_mapped_fast()`, a grab through `drmtap-helper` and `drmtap_deswizzle()` do not, so on such a machine they need EGL. Not measured on a machine that swizzles.
 - **No cursor on drivers without a cursor plane.** libdrmtap reads the cursor from a `DRM_PLANE_TYPE_CURSOR` plane. A driver that registers its CRTCs with `drm_crtc_init()` exposes only a primary plane and sets the cursor through the legacy cursor ioctl, which has no read-back, so there is no cursor to capture. The known case is `radeon`, the driver for older Radeon GPUs (an integrated CAICOS was reported in rustdesk discussion #10016).
   On GNOME the workaround is to make mutter draw the cursor into the frame: add `MUTTER_DEBUG_DISABLE_HW_CURSORS=1` to `/etc/environment` and reboot (restarting gdm alone is not enough, the old environment stays in `systemd --user`). Measured on mutter 46 with `virtio-gpu`: the cursor plane goes unused and the cursor shows up in the captured frame. Not tested on `radeon`.
 

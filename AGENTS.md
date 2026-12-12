@@ -224,6 +224,10 @@ tests/
 ├── test_layers.c         # Multi-plane: layer math, packet codec vs hostile input, CPU and GPU compose
 ├── test_outbuf.c         # Output buffer growth and caps
 ├── test_scanout.c        # Scanout geometry
+├── test_abi.c            # drmtap_abi() and the exported symbols of the shared library
+├── test_errors.c         # Every public call leaves an error message on failure
+├── test_hashskip.c       # Skip of unchanged frames (real EGL context)
+├── test_planecap.c       # Plane capabilities on a real device (integration)
 └── test_wire.c           # Helper wire protocol
 ```
 
@@ -342,7 +346,7 @@ This is optional and has no effect on PR review.
    block-linear, vendor modifiers) go through `gpu_egl.c` (import DMA-BUF as EGLImage,
    draw, `glReadPixels` to linear RGBA). CPU deswizzle is only a fallback for some formats.
 7. **HDR10 is tone-mapped to SDR** — when the connector reports HDR
-   (`HDR_OUTPUT_METADATA`, PQ), `AR30`/`XR30` and 16-bit `XR48`/`AR48`/`XB48`/`AB48`
+   (`HDR_OUTPUT_METADATA`, PQ), `AR30`/`XR30`/`AB30`/`XB30` and 16-bit `XR48`/`AR48`/`XB48`/`AB48`
    scanouts are PQ-decoded, BT.2020 → BT.709 gamut-mapped, tone-mapped and
    sRGB-encoded to 8-bit, in both the CPU and the EGL (tiled) paths. Plain SDR
    10-bit gets a straight bit-depth reduction. Since 0.6.2 HLG is tone-mapped too
@@ -414,7 +418,7 @@ libdrmtap/
 │   ├── test_formats.c      ← unit suite
 │   ├── test_helper.c       ← unit suite
 │   ├── test_deswizzle.c    ← unit suite
-│   ├── ...                 ← nine more unit suites, see the Testing section
+│   ├── ...                 ← the other unit suites and the planecap integration test, see the Testing section
 │   └── lsan.supp           ← LeakSanitizer suppressions
 ├── examples/
 │   ├── screenshot.c        ← Capture one frame → PPM on stdout

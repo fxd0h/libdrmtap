@@ -88,7 +88,7 @@ tiled scanout then fails with an error that reads like a hardware problem.
 
 Optional dependencies unlock optional features (meson auto-detects them):
 
-- **EGL + GLES2** — the GPU-universal EGL/GLES2 detiling backend (`gpu_egl.c`), the primary path for tiled/compressed framebuffers. Without it, only the CPU deswizzle fallback and plain-linear framebuffers work.
+- **EGL + GLES2** — the GPU-universal EGL/GLES2 detiling backend (`gpu_egl.c`), the primary path for tiled/compressed framebuffers. Without it, only the CPU deswizzle fallback and plain-linear framebuffers work; a screen of several planes is composed only when every plane is linear 8-bit RGB with no rotation, and YUV planes such as `P010` are not decoded.
 - **libseccomp + libcap** — required by the privileged helper; the build hard-fails if they are missing when the helper is enabled.
 - **libvncserver** — the optional VNC demo in `examples/`.
 

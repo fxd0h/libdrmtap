@@ -98,7 +98,10 @@ layer takes the single-buffer path above unchanged. Several are composed by
 drawn bottom to top with the kernel's blend formula, then the same hash and
 readback as the single-buffer convert (or on the CPU without EGL, linear RGB
 layers only; when neither can, one covering plane stands in, or there is no
-frame). Across a process boundary a layer list
+frame). Since 0.6.2 an HDR frame is blended first, in the planes framebuffer
+encoding, into an FP16 or RGB10_A2 target, and the CRTC GAMMA_LUT, the PQ or HLG
+decode and the tone-map run once on the result; without such a target each plane
+is tone-mapped before the blend. Across a process boundary a layer list
 travels as a libdrmtap packet: versioned bytes plus the fds
 (`drmtap_grab_packet()` / `drmtap_convert_packet()`), and the helper answers
 `CMD_GRAB_LAYERS` with the same packet. `drmtap_grab_desc()` keeps describing
@@ -242,14 +245,15 @@ const char *drmtap_render_node(drmtap_ctx *ctx); // NULL if the device has none
 // --- HDR (implemented as in-capture tone-mapping to SDR, #16) ---
 // HDR is handled automatically rather than exposed as a passthrough API: the
 // helper reads the connector HDR_OUTPUT_METADATA (EOTF + peak) and, when the
-// scanout is PQ, the conversion does PQ decode -> BT.2020->709 -> tone-map ->
+// scanout is PQ (since 0.6.2 also HLG, through the BT.2100 OOTF), the conversion does PQ decode -> BT.2020->709 -> tone-map ->
 // sRGB to 8-bit (AR30/XR30/AB30/XB30 + 16-bit, CPU and EGL paths). Since 0.6.2
 // a non-identity CRTC GAMMA_LUT (KWin 6 HDR puts the PQ curve there) is read
 // from the library's own fd and applied before the PQ decode; it is skipped when
 // DEGAMMA_LUT or CTM is set, and an HDR packet carries it in a trailer. The
 // descriptor split (drmtap_grab_desc + drmtap_convert_dmabuf) cannot carry it:
 // a consumer that needs the LUT across processes uses the packet API. The public
-// primitive is drmtap_tonemap_hdr10(). The metadata struct/getter below was the
+// primitives are drmtap_tonemap_hdr10() and drmtap_tonemap_hdr10_white() (0.6.2);
+// drmtap_set_sdr_white() (0.6.2) sets the SDR white of a context. The metadata struct/getter below was the
 // proposed *passthrough* shape (preserve HDR for a downstream HDR encoder); it
 // is NOT shipped — target consumers (RustDesk, VNC) are 8-bit SDR, so we
 // tone-map instead of preserving. Kept here as a possible future direction.
@@ -579,13 +583,13 @@ Adding `libdrmtap-sys` is standard practice for them. They `cargo add libdrmtap`
 
 | Area | What shipped | Status |
 |---|---|---|
-| Core | `libdrmtap` C library 0.5.x (`.so`/`.a` + `drmtap.h` + `pkg-config`) | ✅ Done |
-| Rust | `libdrmtap-sys` 0.5.x (FFI; embeds + statically compiles C sources & helper) | ✅ Published on crates.io |
-| Rust | `libdrmtap` 0.5.x (safe wrapper) | ✅ Published on crates.io |
+| Core | `libdrmtap` C library 0.6.x (`.so`/`.a` + `drmtap.h` + `pkg-config`) | ✅ Done |
+| Rust | `libdrmtap-sys` 0.6.x (FFI; embeds + statically compiles C sources & helper) | ✅ Published on crates.io |
+| Rust | `libdrmtap` 0.6.x (safe wrapper) | ✅ Published on crates.io |
 | GPU | EGL/GLES2 GPU-universal detiling backend | ✅ Implemented |
 | HW | Intel i915/xe + Nvidia/Tegra + virtio-gpu + AMD amdgpu validation | ✅ Verified (AMD: RX560 here, RX Vega 64 by a tester) |
-| RustDesk | DRM capture backend PR (rustdesk/rustdesk#15420) | 🚧 Under maintainer review |
-| HDR10 | PQ / BT.2020 → SDR tone-map | ✅ Done (#16) |
+| RustDesk | DRM capture backend PR (rustdesk/rustdesk#15420) | ✅ Merged 2026-08-06 (dlopens libdrmtap.so.0) |
+| HDR | PQ and HLG / BT.2020 → SDR tone-map | ✅ Done (#16; HLG and P010 in 0.6.2) |
 
 ---
 

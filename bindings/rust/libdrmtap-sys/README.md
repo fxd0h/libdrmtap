@@ -77,6 +77,10 @@ possibly off, when the CRTC also has a `DEGAMMA_LUT` or `CTM`; not carried by
 gamut, a highlight-preserving curve, then sRGB. Plain SDR 10-bit gets a straight
 bit-depth reduction. Since 0.6.2 HLG goes through the BT.2100 OOTF and the same
 roll-off, and `P010` (overlay-video YUV) is decoded and tone-mapped on the GPU.
+`drmtap_set_sdr_white()` sets the SDR white that maps to SDR 1.0 (default 203 nits;
+call it on the context that converts, the descriptor and the packet do not carry it),
+and windows on their own planes are blended before the tone-map when the GL driver can
+render to an FP16 or RGB10_A2 target (0.6.2).
 
 ## Usage
 

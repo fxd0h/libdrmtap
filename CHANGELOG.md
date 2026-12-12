@@ -18,10 +18,10 @@ compositor. ABI level 3.
   each plane before `GL_BLEND`. Because the PQ tone-map (and any CRTC `GAMMA_LUT`) is
   non-linear, blending after it diverged from hardware on semi-transparent planes even
   without a LUT (e.g. `Coverage` over black) as well as with a LUT over non-black.
-- On PQ HDR frames, `drmtap_gpu_egl_compose()` now blends all planes in their pre-CRTC
+- On PQ and HLG HDR frames, `drmtap_gpu_egl_compose()` now blends all planes in their pre-CRTC
   framebuffer encoding into a high-bit-depth intermediate FBO (`GL_RGBA16F` / `GL_RGB10_A2`
   on ES 3, falling back to `GL_RGBA` + `GL_HALF_FLOAT_OES` on ES 2 or when the sized
-  formats are unavailable), then runs `GAMMA_LUT` + PQ EOTF + tone-mapping + sRGB once
+  formats are unavailable), then runs the `GAMMA_LUT` (PQ only), the PQ EOTF or HLG OOTF, tone-mapping and sRGB once
   into `linear_texture`. SDR composition stays single-pass, and drivers without a
   renderable high-bit-depth FBO (or after a shader/pass failure) fall back to the
   single-pass path and retry on resize or after a backoff window.
@@ -31,17 +31,17 @@ compositor. ABI level 3.
   128 for Coverage over black and 255 or 217 over grey. SDR frames and screens of one plane
   are unchanged.
 
-### Added: `drmtap_set_sdr_white()` for HDR10 -> SDR tone-mapping
+### Added: `drmtap_set_sdr_white()` for HDR -> SDR tone-mapping
 
 - `drmtap_set_sdr_white(ctx, nits)`, Rust `DrmTap::set_sdr_white()`: the SDR white that
-  HDR10 -> SDR tone-mapping maps to SDR 1.0. `0` is the default 203 nits (BT.2408), otherwise
+  HDR -> SDR tone-mapping (PQ and HLG) maps to SDR 1.0. `0` is the default 203 nits (BT.2408), otherwise
   `10..10000`; anything else is `-EINVAL` and leaves the value as it was. It holds until changed.
 - KWin 6 and other compositors dim SDR content inside an HDR scanout with the brightness
   slider, so with a fixed 203 a dimmed desktop came out grey. A consumer that talks to the
   compositor reads `reference_lum` (Wayland `wp_image_description_info_v1.luminances`, through
   `wp_color_management_output_v1`) and passes it here. libdrmtap does not talk to the
   compositor itself.
-- Used by every HDR10 path that has a context, CPU and EGL. In split capture set it on the
+- Used by every HDR path (PQ and HLG) that has a context, CPU and EGL. In split capture set it on the
   context that converts: the descriptor and the packet do not carry it. The context-free
   `drmtap_tonemap_hdr10()` stays at 203.
 - ABI level 3 (`DRMTAP_ABI_LEVEL`, `drmtap_abi()` current = 3, oldest stays 1).
@@ -53,14 +53,16 @@ compositor. ABI level 3.
   without EGL the frame was garbage with no error. On gen3/gen4 with unequal channels
   ("L-shaped" memory) the kernel even reports the swizzle as none, because it differs page
   by page. Reported on an 82Q35 in dual and flex channel (rustdesk/rustdesk discussion 17374).
-- `drmtap_grab_mapped()` without EGL, and the CPU fallback of `drmtap_convert_dmabuf()` /
+- `drmtap_grab_mapped()` without EGL in a process that captures directly (not through
+  `drmtap-helper`), and the CPU fallback of `drmtap_convert_dmabuf()` /
   `drmtap_convert_packet()`, now ask `GET_TILING` and read such a buffer through a GTT
   mapping, where the fence detiles and unswizzles in hardware. When that mapping cannot be
   used (or the buffer is not uncached) the call fails with an error instead of returning
   garbage.
 - Not measured on a swizzling machine: none is available here. The GTT read of an imported
-  X-tiled buffer was checked on gen12 (where the swizzle is none). Still unchecked on such a
-  machine: `drmtap_grab_mapped_fast()`, the helper paths and `drmtap_deswizzle()`.
+  X-tiled buffer was checked on gen12 (where the swizzle is none). `drmtap_grab_mapped_fast()`,
+  a grab through `drmtap-helper` and `drmtap_deswizzle()` have no such read: on a swizzling
+  machine they still need EGL.
 
 ### Fixed: HDR -> SDR tone-mapping with a non-identity CRTC GAMMA_LUT
 
@@ -123,6 +125,13 @@ compositor. ABI level 3.
   about the LUT; the `-sys` one also lists `AB30`/`XB30`, which it had left out.
 - The ABI level comment, the crate docs and both READMEs cover `drmtap_set_sdr_white()` and
   the blend before the tone-map; the Acknowledgements name #82 and #83.
+- An audit of every document against the code: HLG and P010 where the docs said they were
+  not handled, the two new functions in the API lists, the bit-6 swizzle gap of the fast path,
+  the helper path and `drmtap_deswizzle()` (README Known Limitations), the test tree in
+  AGENTS.md, and the `libdrmtap-sys` pin in `contrib/integrations` (0.5 -> 0.6).
+- `libdrmtap-sys` binds `drmtap_tonemap_hdr10()` and `drmtap_tonemap_hdr10_white()`.
+- `examples/packet_capture.c` takes the SDR white as a second argument and sets it on the
+  converter.
 
 ## [0.6.1] - 2026-11-28
 

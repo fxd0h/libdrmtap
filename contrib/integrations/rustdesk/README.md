@@ -44,7 +44,7 @@ capture. This means:
 1. Add the crate to `libs/scrap/Cargo.toml`:
 
    ```toml
-   libdrmtap-sys = { version = "0.5", optional = true }
+   libdrmtap-sys = { version = "0.6", optional = true }
    ```
 
    It embeds and statically compiles the C sources **and** builds the
@@ -58,8 +58,9 @@ The upstream PR above has the full, current backend.
 
 ## Requirements
 
-- Linux with DRM/KMS (kernel 4.20+ for the tiled/modifier framebuffer path —
-  Ubuntu 20.04+; linear/VM framebuffers work on older kernels)
+- Linux with DRM/KMS (kernel 5.7+ for the tiled/modifier framebuffer path, which
+  needs `GETFB2`; Ubuntu 20.04 has it backported to its 5.4; linear/VM framebuffers
+  work on older kernels)
 - `CAP_SYS_ADMIN` or the `drmtap-helper` setcap binary for GPU access (the helper
   is built automatically by `libdrmtap-sys`). A file capability on the consumer
   binary itself gets no GPU detile since 0.5.10

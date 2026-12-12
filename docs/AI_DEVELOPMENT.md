@@ -57,7 +57,7 @@ Guided by the research findings, the agents went on to build the library itself.
 
 ### Status
 
-- 🌈 **HDR10 (#16, done)** — HDR scanouts are tone-mapped to SDR: PQ (ST 2084) decode, BT.2020 → BT.709 gamut, a highlight-preserving curve and sRGB, for `AR30`/`XR30` and 16-bit `XR48`/`AR48`/`XB48`/`AB48`, in both the CPU and EGL (tiled) paths, driven by the connector `HDR_OUTPUT_METADATA`. HLG falls back to a plain reduction, and `P010` (overlay-video YUV) is not handled.
+- 🌈 **HDR10 (#16, done)** — HDR scanouts are tone-mapped to SDR: PQ (ST 2084) decode, BT.2020 → BT.709 gamut, a highlight-preserving curve and sRGB, for `AR30`/`XR30` and 16-bit `XR48`/`AR48`/`XB48`/`AB48`, in both the CPU and EGL (tiled) paths, driven by the connector `HDR_OUTPUT_METADATA`. Since 0.6.2 HLG is tone-mapped too (BT.2100 OOTF), and `P010` (overlay-video YUV) is decoded and tone-mapped on the GPU (EGL only).
 - 🪟 **virgl integration (#15, done)** — host-rendered virtio-gpu 3D scanouts (black to a guest CPU mmap) are captured via GPU-side EGL readback on the guest GPU, verified end-to-end in a virgl VM.
 - 🔗 **RustDesk integration (merged)** — a DRM capture backend for RustDesk's `scrap` that avoids the Wayland portal consent dialog. It `dlopen`s `libdrmtap.so.0` by soname at runtime and does **not** depend on the `libdrmtap-sys` crate, so a missing or too-old library degrades to the existing PipeWire path instead of breaking the build (see the README section for the reasoning). Upstream PR [`rustdesk/rustdesk#15420`](https://github.com/rustdesk/rustdesk/pull/15420) was merged on 2026-08-06.
 

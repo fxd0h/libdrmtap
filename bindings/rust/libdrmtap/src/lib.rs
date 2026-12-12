@@ -133,7 +133,7 @@ pub struct DmabufDesc {
     pub offsets: [u32; 4],
     /// Per-plane strides in bytes; `pitches[0]` is the main surface stride
     pub pitches: [u32; 4],
-    /// EOTF of the scanout; PQ is what triggers the HDR to SDR tone-map on conversion
+    /// EOTF of the scanout; PQ (and since 0.6.2 HLG) triggers the HDR to SDR tone-map on conversion
     pub hdr_eotf: u32,
     /// Mastering/content peak luminance in cd/m2, 0 = unknown
     pub hdr_max_nits: u32,
@@ -551,7 +551,7 @@ impl DrmTap {
         })
     }
 
-    /// Set the SDR diffuse white luminance (in nits) for HDR10 -> SDR tone-mapping.
+    /// Set the SDR diffuse white luminance (in nits) for HDR -> SDR tone-mapping (PQ and HLG).
     ///
     /// Pass `0` to reset to the BT.2408 default (`203` nits), or a value in
     /// `10..=10000` (e.g. `reference_lum` from Wayland
@@ -842,7 +842,7 @@ pub fn version() -> (u8, u8, u8) {
 
 /// The ABI levels the C library serves, as `(current, oldest)`, from `drmtap_abi()`.
 /// Level 1 is the 0.5.x API, level 2 (0.6.0) adds the packet API, level 3 (0.6.2)
-/// adds `drmtap_set_sdr_white`. A caller built
+/// adds `drmtap_set_sdr_white` and `drmtap_tonemap_hdr10_white`. A caller built
 /// against level X can use the library when `oldest <= X <= current`.
 pub fn abi() -> (u32, u32) {
     let (mut cur, mut old) = (0u32, 0u32);

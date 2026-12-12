@@ -213,7 +213,7 @@ extern "C" {
         dst: *mut c_void,
         len: usize,
     ) -> c_int;
-    /// Set the SDR diffuse white luminance (in nits) for HDR10 -> SDR tone-mapping
+    /// Set the SDR diffuse white luminance (in nits) for HDR -> SDR tone-mapping (PQ and HLG)
     /// (`0` = default 203 nits, or `10..=10000`). Persists across frames; in split
     /// capture, call on the converter context (`drmtap_convert_dmabuf` /
     /// `drmtap_convert_packet`). Added in 0.6.2 (ABI level 3).
@@ -269,6 +269,30 @@ extern "C" {
         dst_format: u32,
     ) -> c_int;
 
+    /// Tone-map an HDR10 (PQ, BT.2020) 10-bit framebuffer to SDR XRGB8888.
+    pub fn drmtap_tonemap_hdr10(
+        src: *const c_void,
+        dst: *mut c_void,
+        width: u32,
+        height: u32,
+        src_stride: u32,
+        dst_stride: u32,
+        src_format: u32,
+        max_nits: u32,
+    ) -> c_int;
+    /// `drmtap_tonemap_hdr10` with the SDR white as an argument (`0` = default 203 nits,
+    /// or `10..=10000`). Added in 0.6.2 (ABI level 3).
+    pub fn drmtap_tonemap_hdr10_white(
+        src: *const c_void,
+        dst: *mut c_void,
+        width: u32,
+        height: u32,
+        src_stride: u32,
+        dst_stride: u32,
+        src_format: u32,
+        max_nits: u32,
+        sdr_white_nits: u32,
+    ) -> c_int;
     // Frame differencing
     pub fn drmtap_diff_frames(
         frame_a: *const c_void,

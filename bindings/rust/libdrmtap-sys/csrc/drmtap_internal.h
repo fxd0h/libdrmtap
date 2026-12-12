@@ -220,7 +220,7 @@ struct drmtap_ctx {
     /* HDR state of the frame currently being processed. Set per grab from the
      * connector HDR_OUTPUT_METADATA (helper sends it on the wire; direct mode
      * reads it itself) and consumed by the conversion path to decide whether to
-     * tone-map (DRMTAP_EOTF_PQ) or do a plain bit-depth reduction. */
+     * tone-map (DRMTAP_EOTF_PQ or DRMTAP_EOTF_HLG) or do a plain bit-depth reduction. */
     /* The plane the last grab read its framebuffer from (do_grab and the fast
      * path both record it), so drmtap_plane_rotation() answers for the plane the
      * frame came from and never for another one. 0 before the first grab. */

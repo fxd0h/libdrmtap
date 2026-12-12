@@ -68,7 +68,7 @@ int drmtap_version(void);
  *
  * A consumer built against level X (DRMTAP_ABI_LEVEL of its header) accepts the
  * library if and only if oldest <= X <= current, and turns features on by level
- * (level 2: the packet API, level 3: drmtap_set_sdr_white()). A consumer that dlopen()s the library and finds no
+ * (level 2: the packet API, level 3: drmtap_set_sdr_white() and drmtap_tonemap_hdr10_white()). A consumer that dlopen()s the library and finds no
  * `drmtap_abi` symbol has a level-1 library (0.5.x): current = oldest = 1.
  * 0.6.0 and 0.6.1 answer current = 2, oldest = 1; 0.6.2 answers current = 3,
  * oldest = 1.
@@ -338,6 +338,10 @@ int drmtap_grab_mapped(drmtap_ctx *ctx, drmtap_frame_info *frame);
  * the exported fd instead of returning -ENOMEM. Such a frame is not cached — the
  * fd is re-exported each grab — and -ENOMEM is returned only when no EGL fallback
  * is possible.
+ *
+ * This path has no bit-6 swizzle check: on i915 up to gen7 without EGL a swizzled
+ * tiled scanout comes out wrong with no error. drmtap_grab_mapped() reads such a
+ * buffer through the GTT (0.6.2).
  *
  * The returned frame->data pointer is valid until the NEXT call to this
  * function OR until drmtap_close(). Do NOT call drmtap_frame_release()
@@ -641,7 +645,10 @@ const char *drmtap_render_node(drmtap_ctx *ctx);
  *
  * When no GPU path is usable the conversion falls back to a CPU mmap +
  * deswizzle of the fd (same pipeline as the in-process grab), which repeats the
- * same size check.
+ * same size check. On i915 a tiled buffer with a bit-6 address swizzle (gen3 to
+ * gen7, 0.6.2) is read through a GTT mapping instead; the call fails with a
+ * message when the buffer cannot be imported to check, is not uncached, or
+ * cannot be GTT-mapped.
  *
  * Note on HDR CRTC GAMMA_LUT: drmtap_dmabuf_desc is ABI-frozen and cannot carry
  * a CRTC GAMMA_LUT. Compositors that render Gamma 2.2 into the scanout plane
@@ -1068,9 +1075,9 @@ int drmtap_drm_fd(drmtap_ctx *ctx);
 int drmtap_set_output_buffer(drmtap_ctx *ctx, void *dst, size_t len);
 
 /**
- * @brief Set the SDR diffuse white luminance (in nits) for HDR10 -> SDR tone-mapping.
+ * @brief Set the SDR diffuse white luminance (in nits) for HDR -> SDR tone-mapping (PQ and HLG).
  *
- * By default libdrmtap normalizes PQ HDR scanouts against BT.2408 reference
+ * By default libdrmtap normalizes PQ and HLG scanouts against BT.2408 reference
  * white (203 nits). Compositors such as KWin 6 scale SDR desktop content inside
  * an HDR scanout according to the user's brightness slider (exposed to the
  * consumer as reference_lum in Wayland wp_image_description_info_v1.luminances,
@@ -1109,6 +1116,10 @@ int drmtap_set_sdr_white(drmtap_ctx *ctx, uint32_t nits);
  * Intel variants, the Tile4 family, and every AMD and Nvidia modifier: those
  * need the GPU detile path. Returning them copied out linearly would hand back
  * a tiled buffer relabelled linear, reported as a valid frame.
+ *
+ * It does not undo the bit-6 address swizzle of i915 up to gen7: it only sees
+ * bytes, so bytes read through a CPU mapping of such a buffer come out wrong with
+ * no error.
  *
  * @param src        Source (tiled) pixel data
  * @param dst        Destination (linear) buffer, allocated by the caller. Row y
