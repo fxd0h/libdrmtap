@@ -113,6 +113,12 @@ println!("{}x{} pixels captured", frame.width(), frame.height());
 > - **NVIDIA Jetson Orin Nano** (`nvidia-drm`, aarch64, Wayland).
 > - **`virtio_gpu`** (QEMU/Parallels VMs), V3 zero-copy path.
 >
+> 0.6.2 was measured on all four before release. Meteor Lake: an `AB30` + PQ screen
+> with a KWin style `GAMMA_LUT` and a half transparent window over it, against a
+> model of the display pipeline; HLG and `P010` with synthetic buffers. RX560, Orin
+> and virtio: the same pixels as 0.6.1 (the Orin had no monitor, its `DP-1` was
+> forced on through sysfs).
+>
 > **Confirmed by outside testers, on their hardware and not ours:**
 > - **AMD RX Vega 64** (gfx9), X11, modifier `0x200000004801a01`, unprivileged via
 >   the helper — GK-Gaming, 2026-07-29
