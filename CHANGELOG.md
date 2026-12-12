@@ -8,6 +8,20 @@ could not reach 0.5.0 - so the shared line only actually holds from 0.5.1.
 
 ## [Unreleased]
 
+### Fixed: HDR multi-plane compose blends before CRTC GAMMA_LUT / PQ tone-mapping (#78)
+
+- Previously the EGL composer ran CRTC `GAMMA_LUT`, PQ decode, tone-mapping and sRGB on
+  each plane before `GL_BLEND`. Because the PQ tone-map (and any CRTC `GAMMA_LUT`) is
+  non-linear, blending after it diverged from hardware on semi-transparent planes even
+  without a LUT (e.g. `Coverage` over black) as well as with a LUT over non-black.
+- On PQ HDR frames, `drmtap_gpu_egl_compose()` now blends all planes in their pre-CRTC
+  framebuffer encoding into a high-bit-depth intermediate FBO (`GL_RGBA16F` / `GL_RGB10_A2`
+  on ES 3, falling back to `GL_RGBA` + `GL_HALF_FLOAT_OES` on ES 2 or when the sized
+  formats are unavailable), then runs `GAMMA_LUT` + PQ EOTF + tone-mapping + sRGB once
+  into `linear_texture`. SDR composition stays single-pass, and drivers without a
+  renderable high-bit-depth FBO (or after a shader/pass failure) fall back to the
+  single-pass path and retry on resize or after a backoff window.
+
 ### Added: `drmtap_set_sdr_white()` for HDR10 -> SDR tone-mapping
 
 - Added `drmtap_set_sdr_white(ctx, nits)` (and Rust `DrmTap::set_sdr_white()` /
