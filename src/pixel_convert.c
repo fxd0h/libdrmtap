@@ -550,6 +550,23 @@ int drmtap_tonemap_hdr10(const void *src, void *dst,
                                                          NULL, 0u),
                                "drmtap_tonemap_hdr10");
 }
+int drmtap_tonemap_hdr10_white(const void *src, void *dst,
+                               uint32_t width, uint32_t height,
+                               uint32_t src_stride, uint32_t dst_stride,
+                               uint32_t src_format, uint32_t max_nits,
+                               uint32_t sdr_white_nits) {
+    unsigned mark = drmtap_error_mark(NULL);
+    int r;
+    if (sdr_white_nits != 0 && (sdr_white_nits < 10 || sdr_white_nits > 10000)) {
+        drmtap_set_error(NULL, "drmtap_tonemap_hdr10_white: sdr_white_nits %u out of range "
+                         "(0 = default 203, or 10..10000)", sdr_white_nits);
+        r = -EINVAL;
+    } else {
+        r = drmtap_tonemap_hdr10_impl(src, dst, width, height, src_stride, dst_stride,
+                                      src_format, max_nits, NULL, sdr_white_nits);
+    }
+    return drmtap_error_ensure(NULL, mark, r, "drmtap_tonemap_hdr10_white");
+}
 int drmtap_tonemap_hdr10_lut(const void *src, void *dst,
                              uint32_t width, uint32_t height,
                              uint32_t src_stride, uint32_t dst_stride,

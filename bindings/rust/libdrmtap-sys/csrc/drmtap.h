@@ -56,7 +56,8 @@ int drmtap_version(void);
  * composed pixels with dma_buf_fd -1; a composed frame's fb_id is the primary
  * plane's and no longer tracks the content (not a content key). A caller that
  * handles errors and a -1 fd as 0.5.x documented keeps working.
- * 3 = 0.6.2: adds drmtap_set_sdr_white(). A level-2 caller sees one change: a
+ * 3 = 0.6.2: adds drmtap_set_sdr_white() and drmtap_tonemap_hdr10_white(). A
+ * level-2 caller sees one change: a
  * packet from drmtap_grab_packet() on an HDR screen with a CRTC GAMMA_LUT carries
  * a trailer that a 0.6.0 or 0.6.1 converter rejects, so both ends of such a split
  * need 0.6.2. SDR packets are unchanged.
@@ -1180,14 +1181,31 @@ int drmtap_convert_format(const void *src, void *dst,
  * @param max_nits   Content/mastering peak luminance for the highlight roll-off
  *                   (0 = a sensible default). Brighter peaks spread highlights
  *                   over more of the top range instead of clipping to white.
- *                   SDR white is always the default 203 nits here: this call
- *                   takes no context, so drmtap_set_sdr_white() does not reach it.
+ *                   SDR white is the default 203 nits here; this call takes no
+ *                   context, so drmtap_set_sdr_white() does not reach it. Use
+ *                   drmtap_tonemap_hdr10_white() to pass another value.
  * @return 0 on success, -ENOTSUP for an unsupported format, -EINVAL on bad args
  */
 int drmtap_tonemap_hdr10(const void *src, void *dst,
                          uint32_t width, uint32_t height,
                          uint32_t src_stride, uint32_t dst_stride,
                          uint32_t src_format, uint32_t max_nits);
+/**
+ * @brief drmtap_tonemap_hdr10() with an explicit SDR white.
+ *
+ * Same as drmtap_tonemap_hdr10(), but the luminance that maps to SDR 1.0 is
+ * @p sdr_white_nits instead of the default 203 nits (see drmtap_set_sdr_white()).
+ *
+ * @param sdr_white_nits 0 = default 203, or 10..10000
+ * @return 0 on success, -ENOTSUP for an unsupported format, -EINVAL on bad args
+ *         or an out-of-range sdr_white_nits
+ * Added in 0.6.2 (level 3).
+ */
+int drmtap_tonemap_hdr10_white(const void *src, void *dst,
+                               uint32_t width, uint32_t height,
+                               uint32_t src_stride, uint32_t dst_stride,
+                               uint32_t src_format, uint32_t max_nits,
+                               uint32_t sdr_white_nits);
 
 /* ========================================================================= */
 /* Frame Differencing (optional utility)                                     */

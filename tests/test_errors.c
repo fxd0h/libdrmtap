@@ -83,6 +83,10 @@ static int n_list_devices(drmtap_ctx *c) { (void)c; return drmtap_list_devices(D
 static int n_deswizzle(drmtap_ctx *c) { (void)c; return drmtap_deswizzle(NULL, px, 4, 4, 16, 16, 0, 64); }
 static int n_convert_format(drmtap_ctx *c) { (void)c; return drmtap_convert_format(NULL, px, 4, 4, 16, 16, 0, 0); }
 static int n_tonemap(drmtap_ctx *c) { (void)c; return drmtap_tonemap_hdr10(NULL, px, 4, 4, 16, 16, 0, 0); }
+static int n_tonemap_white(drmtap_ctx *c) {
+    (void)c;
+    return drmtap_tonemap_hdr10_white(px, px, 1, 1, 4, 4, 0x30335258u, 0, 5);
+}
 static int n_diff(drmtap_ctx *c) { (void)c; drmtap_rect r; return drmtap_diff_frames(NULL, px, 4, 4, 16, &r, 1, 0); }
 static int n_hotspot(drmtap_ctx *c) { (void)c; return drmtap_cursor_hotspot_valid(NULL, NULL); }
 static int n_open_render(drmtap_ctx *c) { (void)c; return drmtap_open_render("/nonexistent/renderD999") ? 0 : -ENODEV; }
@@ -130,6 +134,7 @@ int main(void) {
         {"set_sdr_white(NULL)", n_sdr_white, 0}, {"drm_fd(NULL)", n_drm_fd, 0},
         {"list_devices(max 0)", n_list_devices, 0}, {"deswizzle(NULL src)", n_deswizzle, 0},
         {"convert_format(NULL src)", n_convert_format, 0}, {"tonemap_hdr10(NULL src)", n_tonemap, 0},
+        {"tonemap_hdr10_white(out of range)", n_tonemap_white, 0},
         {"diff_frames(NULL a)", n_diff, 0}, {"cursor_hotspot_valid(NULL)", n_hotspot, 0},
         {"open_render(missing node)", n_open_render, 0},
         {"list_displays(render ctx)", r_list_displays, 1}, {"displays_changed(render ctx)", r_displays_changed, 1},

@@ -279,7 +279,14 @@ static void test_sdr_white(void) {
                                          DRMTAP_EOTF_PQ, 418, NULL, 100u) == 0);
     int r16 = (int)((out16 >> 16) & 0xFF);
     TEST_ASSERT(r16 >= 240 && r16 <= 250);
-
+    /* The public context-free variant gives the same pixels as the internal call. */
+    uint32_t pub_def = 0, pub_100 = 0, pub_bad = 0;
+    TEST_ASSERT(drmtap_tonemap_hdr10_white(&px100, &pub_def, 1, 1, 4, 4, 0x30335258u, 418, 0u) == 0);
+    TEST_ASSERT(drmtap_tonemap_hdr10_white(&px100, &pub_100, 1, 1, 4, 4, 0x30335258u, 418, 100u) == 0);
+    TEST_ASSERT(pub_def == out_def && pub_100 == out_100);
+    TEST_ASSERT(drmtap_tonemap_hdr10_white(&px100, &pub_bad, 1, 1, 4, 4, 0x30335258u, 418, 9u) == -EINVAL);
+    TEST_ASSERT(drmtap_tonemap_hdr10_white(&px100, &pub_bad, 1, 1, 4, 4, 0x30335258u, 418, 10001u) == -EINVAL);
+    TEST_ASSERT(pub_bad == 0);
     /* Public setter validation (default, valid values, 0 reset, out-of-range). */
     drmtap_ctx *rctx = drmtap_open_render(NULL);
     if (rctx) {
