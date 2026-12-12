@@ -12,10 +12,9 @@
  *        (drmtap_open_render + drmtap_convert_dmabuf)
  *
  * Runs without scanout hardware: argument validation runs everywhere; the
- * pixel tests feed a memfd standing in for a linear DMA-BUF, which exercises
- * the CPU fallback path deterministically (an EGL import of a non-DMA-BUF fd
- * fails and the conversion falls back, and machines without EGL never try
- * it). Prints SKIP and exits clean when no render node / DRM device exists.
+ * pixel tests run on the CPU path (DRMTAP_NO_EGL), and test_hdr_pq_xr30 runs a
+ * second time with EGL allowed, which takes the shader when EGL is available.
+ * Prints SKIP and exits clean when no render node / DRM device exists.
  */
 
 #define _GNU_SOURCE
@@ -400,6 +399,7 @@ int main(void) {
     /* Re-run the HDR convert check with EGL enabled (when available) so both
      * the CPU tone-map and the EGL shader u_sdr_white upload are covered. */
     unsetenv("DRMTAP_NO_EGL");
+    printf("(again with EGL allowed)\n");
     test_hdr_pq_xr30(ctx);
 
     drmtap_close(ctx);

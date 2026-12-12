@@ -1418,6 +1418,14 @@ int drmtap_gpu_egl_available(drmtap_ctx *ctx) {
     return egl_display_for_ctx(ctx) != EGL_NO_DISPLAY;
 }
 
+static void set_hdr_tonemap_uniforms(GLuint prog, const drmtap_ctx *ctx) {
+    uint32_t mn = (ctx->cur_hdr_max_nits > 0) ? ctx->cur_hdr_max_nits : 1000u;
+    float sdr_w = (float)ctx->sdr_white_nits;
+    glUniform1f(glGetUniformLocation(prog, "u_sdr_white"), sdr_w);
+    glUniform1f(glGetUniformLocation(prog, "u_peak_n"),
+                (float)((double)mn / (double)sdr_w));
+}
+
 /**
  * Convert a tiled DMA-BUF framebuffer to linear RGBA pixels using EGL/GL.
  *
@@ -1436,14 +1444,6 @@ int drmtap_gpu_egl_available(drmtap_ctx *ctx) {
  * @param out_size  Output: size of the allocated buffer
  * @return 0 on success, negative errno on error
  */
-static void set_hdr_tonemap_uniforms(GLuint prog, const drmtap_ctx *ctx) {
-    uint32_t mn = (ctx->cur_hdr_max_nits > 0) ? ctx->cur_hdr_max_nits : 1000u;
-    float sdr_w = (float)ctx->sdr_white_nits;
-    glUniform1f(glGetUniformLocation(prog, "u_sdr_white"), sdr_w);
-    glUniform1f(glGetUniformLocation(prog, "u_peak_n"),
-                (float)((double)mn / (double)sdr_w));
-}
-
 static int egl_convert_impl(drmtap_ctx *ctx,
                             int dma_buf_fd,
                             uint32_t width, uint32_t height,

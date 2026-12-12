@@ -269,7 +269,7 @@ static void detect_driver(drmtap_ctx *ctx) {
 
 /* The library's ABI range. Kept apart from DRMTAP_ABI_LEVEL in the header on
  * purpose: test_abi and tools/check-version.sh fail when the two disagree. */
-#define DRMTAP_ABI_CURRENT_LIB 2u
+#define DRMTAP_ABI_CURRENT_LIB 3u
 #define DRMTAP_ABI_OLDEST_LIB  1u
 void drmtap_abi(uint32_t *current, uint32_t *oldest) {
     if (current) {
