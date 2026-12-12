@@ -1879,6 +1879,18 @@ static const char *hdr_post_fs_src =
     "    gl_FragColor = vec4(rgb.b, rgb.g, rgb.r, 1.0);\n"
     "}\n";
 
+/* Draw into tex through the compose FBO: attach it, full viewport, cleared to
+ * opaque black with blending off, prog current with image on unit 0. */
+static void compose_target(GLuint prog, GLuint tex, uint32_t width, uint32_t height) {
+    glBindFramebuffer(GL_FRAMEBUFFER, state.fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    glViewport(0, 0, (GLsizei)width, (GLsizei)height);
+    glDisable(GL_BLEND);
+    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glUseProgram(prog);
+    glUniform1i(glGetUniformLocation(prog, "image"), 0);
+}
 /* Release the two-pass HDR target and back off for DRMTAP_HDR_RETRY_FRAMES (or
  * until the target dimensions change) after a probe or pass failure. */
 static void hdr_two_pass_backoff(const drmtap_ctx *ctx, egl_state_t *st,
@@ -2339,15 +2351,7 @@ static int egl_compose_impl(drmtap_ctx *ctx, const drmtap_layer_set *set,
          * high-bit-depth target. Keep u_lut on unit 1 (distinct from image on
          * unit 0): GLES forbids active samplerExternalOES and sampler2D
          * uniforms sharing a texture unit even when u_hdr == 0 (Mesa 0x502). */
-        glBindFramebuffer(GL_FRAMEBUFFER, state.fbo);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
-                               state.hdr_compose_texture, 0);
-        glViewport(0, 0, width, height);
-        glDisable(GL_BLEND);
-        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
-        glUseProgram(prog);
-        glUniform1i(glGetUniformLocation(prog, "image"), 0);
+        compose_target(prog, state.hdr_compose_texture, width, height);
         glUniform1i(glGetUniformLocation(prog, "u_lut"), 1);
         glUniform1i(glGetUniformLocation(prog, "u_has_lut"), 0);
         glUniform1i(glGetUniformLocation(prog, "u_hdr"), 0);
@@ -2400,15 +2404,7 @@ static int egl_compose_impl(drmtap_ctx *ctx, const drmtap_layer_set *set,
     }
 
     if (!two_pass) {
-        glBindFramebuffer(GL_FRAMEBUFFER, state.fbo);
-        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
-                               state.linear_texture, 0);
-        glViewport(0, 0, width, height);
-        glDisable(GL_BLEND);
-        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
-        glUseProgram(prog);
-        glUniform1i(glGetUniformLocation(prog, "image"), 0);
+        compose_target(prog, state.linear_texture, width, height);
         glUniform1i(glGetUniformLocation(prog, "u_hdr"), hdr_on);
         ret = bind_gamma_lut_texture(&state, ctx, prog, hdr_on);
         if (ret != 0) {
