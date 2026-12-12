@@ -6,7 +6,10 @@ the `libdrmtap` wrapper crate all share ONE version. 0.5.0 declared that move an
 did not complete it - the wrapper still shipped 0.3.4 pinned to a `-sys` range that
 could not reach 0.5.0 - so the shared line only actually holds from 0.5.1.
 
-## [Unreleased]
+## [0.6.2] - 2026-12-12
+
+HDR screens from KWin 6, and windows blended over them, now come out the way the display
+shows them. A consumer can pass the SDR white of the compositor. ABI level 3.
 
 ### Fixed: HDR multi-plane compose blends before CRTC GAMMA_LUT / PQ tone-mapping (#78)
 
@@ -21,18 +24,26 @@ could not reach 0.5.0 - so the shared line only actually holds from 0.5.1.
   into `linear_texture`. SDR composition stays single-pass, and drivers without a
   renderable high-bit-depth FBO (or after a shader/pass failure) fall back to the
   single-pass path and retry on resize or after a backoff window.
+- Measured on i915 (Meteor Lake, Mesa 26.2.4) with an `AB30` PQ primary and an `ARGB8888`
+  overlay at alpha 128: Pre-multiplied and Coverage, with and without a KWin style LUT, over
+  black and over grey, all match a model of the display pipeline (181, 179, 247). Before, it gave
+  128 for Coverage over black and 255 or 217 over grey. SDR frames and screens of one plane
+  are unchanged.
 
 ### Added: `drmtap_set_sdr_white()` for HDR10 -> SDR tone-mapping
 
-- Added `drmtap_set_sdr_white(ctx, nits)` (and Rust `DrmTap::set_sdr_white()` /
-  `libdrmtap_sys::drmtap_set_sdr_white`).
-- Accepts `0` (reset to BT.2408 default 203 nits) or `10..10000` nits, persists across
-  frames on capture and render-only contexts (in split capture, set on the converter
-  context), and drives both EGL shaders (`u_sdr_white`) and CPU HDR tone-mapping paths
-  (`AR30`/`AB30`/`RGB16`). Consumers that talk to the compositor (e.g. `reference_lum`
-  from Wayland `wp_image_description_info_v1.luminances` via
-  `wp_color_management_output_v1`) can pass the live SDR white so dimming the HDR
-  brightness slider does not turn captured SDR content dark grey.
+- `drmtap_set_sdr_white(ctx, nits)`, Rust `DrmTap::set_sdr_white()`: the SDR white that
+  HDR10 -> SDR tone-mapping maps to SDR 1.0. `0` is the default 203 nits (BT.2408), otherwise
+  `10..10000`; anything else is `-EINVAL` and leaves the value as it was. It holds until changed.
+- KWin 6 and other compositors dim SDR content inside an HDR scanout with the brightness
+  slider, so with a fixed 203 a dimmed desktop came out grey. A consumer that talks to the
+  compositor reads `reference_lum` (Wayland `wp_image_description_info_v1.luminances`, through
+  `wp_color_management_output_v1`) and passes it here. libdrmtap does not talk to the
+  compositor itself.
+- Used by every HDR10 path that has a context, CPU and EGL. In split capture set it on the
+  context that converts: the descriptor and the packet do not carry it. The context-free
+  `drmtap_tonemap_hdr10()` stays at 203.
+- ABI level 3 (`DRMTAP_ABI_LEVEL`, `drmtap_abi()` current = 3, oldest stays 1).
 
 ### Fixed: garbage from a bit-6 swizzled Intel scanout read on the CPU
 
@@ -61,7 +72,7 @@ could not reach 0.5.0 - so the shared line only actually holds from 0.5.1.
   before PQ EOTF on both GPU (EGL single-plane and multi-plane compose) and CPU (`AR30`/`AB30`/
   `RGB16`) paths.
 - Helper-assisted grabs (`CMD_GRAB` and `CMD_GRAB_LAYERS`) read the CRTC `GAMMA_LUT` locally
-  from the library's own DRM fd (unprivileged KMS read), so no helper wire change is needed
+  from the DRM fd of the library (unprivileged KMS read), so no helper wire change is needed
   and 0.6.0/0.6.1 helpers also get the fix.
 - `drmtap_grab_mapped_fast()` now refreshes connector HDR metadata and CRTC `GAMMA_LUT` on
   every frame so live HDR/SDR switches take effect without reopening the context. On an SDR
@@ -86,6 +97,8 @@ could not reach 0.5.0 - so the shared line only actually holds from 0.5.1.
   ([#78](https://github.com/fxd0h/libdrmtap/issues/78)), and an Acknowledgements section for the
   people who reported, tested, reviewed and sent pull requests. The crate READMEs say the same
   about the LUT; the `-sys` one also lists `AB30`/`XB30`, which it had left out.
+- The ABI level comment, the crate docs and both READMEs cover `drmtap_set_sdr_white()` and
+  the blend before the tone-map; the Acknowledgements name #82 and #83.
 
 ## [0.6.1] - 2026-11-28
 
@@ -1447,6 +1460,7 @@ entry point is additive and would not on its own have justified more than a patc
 - amdgpu EGL detile fix, privileged-helper hardening, and a batch of full-audit
   fixes.
 
+[0.6.2]: https://github.com/fxd0h/libdrmtap/releases/tag/v0.6.2
 [0.6.1]: https://github.com/fxd0h/libdrmtap/releases/tag/v0.6.1
 [0.6.0]: https://github.com/fxd0h/libdrmtap/releases/tag/v0.6.0
 [0.5.14]: https://github.com/fxd0h/libdrmtap/releases/tag/v0.5.14
