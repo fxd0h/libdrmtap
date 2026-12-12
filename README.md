@@ -95,7 +95,7 @@ println!("{}x{} pixels captured", frame.width(), frame.height());
 | Intel (i915/xe) X/Y-tiled deswizzle | ✅ CPU fallback |
 | AMD (amdgpu) deswizzle | ⛔ EGL only — no CPU decoder, fails closed |
 | Nvidia (nvidia-drm) blocklinear deswizzle | ⛔ EGL only — there is no CPU decoder; the CPU path returns `-ENOTSUP` (0.5.3) |
-| HDR10 → SDR tone-map (AR30/XR30/AB30/XB30, XR48/AR48/XB48/AB48) | ✅ Implemented (P010 not yet). The CRTC `GAMMA_LUT` a compositor such as KWin 6 programs in HDR is applied before the PQ decode (0.6.2), verified on i915 with an `AB30` + PQ scanout. Windows on their own planes are blended before the tone-map, like the display does (0.6.2). SDR white is 203 nits unless the caller passes the compositor value with `drmtap_set_sdr_white()` (0.6.2) |
+| HDR10 and HLG → SDR tone-map (AR30/XR30/AB30/XB30, XR48/AR48/XB48/AB48, P010 on the GPU) | ✅ Implemented. HLG and P010 since 0.6.2, checked with synthetic buffers. The CRTC `GAMMA_LUT` a compositor such as KWin 6 programs in HDR is applied before the PQ decode (0.6.2), verified on i915 with an `AB30` + PQ scanout. Windows on their own planes are blended before the tone-map, like the display does (0.6.2). SDR white is 203 nits unless the caller passes the compositor value with `drmtap_set_sdr_white()` (0.6.2) |
 | Frame differencing (dirty rects) | ✅ Implemented |
 | Thread-safe (one `drmtap_ctx` per thread) | ✅ By design |
 | Coexists with NoMachine/Sunshine | ✅ By design |
@@ -168,8 +168,12 @@ println!("{}x{} pixels captured", frame.width(), frame.height());
 > (their pipeline is 8-bit SDR; on other platforms the OS/compositor tone-maps
 > before they see it — on DRM we do it). Covers `AR30`/`XR30`/`AB30`/`XB30`
 > (10-bit) and `XR48`/`AR48`/`XB48`/`AB48` (16-bit), in both the CPU and the EGL
-> (tiled) paths. `P010` (10-bit YUV, used for overlay-video planes rather than the
-> primary desktop scanout) is not handled.
+> (tiled) paths. Since 0.6.2 an HLG scanout is tone-mapped too (BT.2100 inverse
+> OETF and OOTF for the peak the metadata gives, then the same roll-off), and a
+> `P010` plane (10-bit YUV, used for overlay video) is decoded on the GPU and
+> tone-mapped like an RGB one. Both are checked with synthetic buffers: no
+> compositor here puts an HLG screen or an HDR video plane up. YUV planes need
+> the EGL backend; the CPU path does not decode them.
 >
 > Some compositors do not put PQ pixels in the plane. KWin 6 in HDR renders
 > gamma 2.2 into an `AB30` plane and programs the PQ curve into the CRTC
@@ -329,7 +333,7 @@ gives the range of ABI levels the loaded library serves, and `DRMTAP_ABI_LEVEL` 
 level of the header a consumer was built with. A consumer accepts the library when
 `oldest <= DRMTAP_ABI_LEVEL <= current` and enables features by level: level 1 is the
 0.5.x API (a library without `drmtap_abi` is level 1), level 2 (0.6.0) adds the packet
-API, level 3 (0.6.2) adds `drmtap_set_sdr_white()`. A consumer that `dlopen()`s the library can therefore accept a newer minor without
+API, level 3 (0.6.2) adds `drmtap_set_sdr_white()` and `drmtap_tonemap_hdr10_white()`. A consumer that `dlopen()`s the library can therefore accept a newer minor without
 an update, as long as the level range still covers it. The level is the library's own
 claim, not an integrity check: load it from a trusted absolute path.
 

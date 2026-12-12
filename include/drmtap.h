@@ -421,9 +421,9 @@ int drmtap_frame_owns_data(const drmtap_frame_info *frame);
  */
 
 /* Electro-optical transfer function of a scanout, from the connector
- * HDR_OUTPUT_METADATA infoframe (kernel/CTA-861 numbering). PQ means
- * "tone-map this"; HLG currently gets the plain bit-depth reduction
- * (PQ/HDR10 is the desktop norm). */
+ * HDR_OUTPUT_METADATA infoframe (kernel/CTA-861 numbering). PQ and (since
+ * 0.6.2) HLG are tone-mapped to SDR; anything else gets the plain bit-depth
+ * reduction. */
 #define DRMTAP_EOTF_SDR  0  /**< traditional gamma SDR (or no HDR metadata) */
 #define DRMTAP_EOTF_PQ   2  /**< SMPTE ST 2084 (HDR10) */
 #define DRMTAP_EOTF_HLG  3  /**< Hybrid Log-Gamma (BT.2100) */
