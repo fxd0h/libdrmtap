@@ -28,6 +28,9 @@
  * -EAGAIN goes on). To capture every plane across
  * a process boundary use the packet API instead: see packet_capture.c.
  *
+ * The descriptor has no room for the CRTC GAMMA_LUT either, so a KWin 6 HDR screen
+ * (PQ curve in the GAMMA_LUT) converts oversaturated here; the packet carries it.
+ *
  * Run it on a box with an active scanout. It SKIPs cleanly (exit 0) when no
  * capture device / render node is present.
  *

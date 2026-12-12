@@ -24,8 +24,15 @@
  *
  * SOCK_SEQPACKET keeps one packet per message, so no framing is needed.
  *
+ * On an HDR screen the converter tone-maps to SDR. The second argument is the
+ * SDR white in nits that the compositor uses (KWin and Mutter dim SDR content with
+ * their brightness slider; a consumer reads it from Wayland color-management,
+ * reference_lum). It is set with drmtap_set_sdr_white() on the CONVERTER: the
+ * packet does not carry it. 0 or no argument keeps the default 203 nits.
+ *
  *   build/packet_capture            # one frame, auto-detected device
  *   build/packet_capture 100        # 100 frames, per-frame timing
+ *   build/packet_capture 1 120      # HDR screen whose SDR white is 120 nits
  *   DRM_DEVICE=/dev/dri/card1 build/packet_capture
  *
  * Exit 0 on success or SKIP (no capture device / no render node), 1 on failure.
@@ -126,12 +133,16 @@ static ssize_t recv_msg(int sock, void *data, size_t cap, int *fds, size_t *nfds
 }
 
 /* ── CONVERTER (unprivileged child) ── */
+static uint32_t g_sdr_white;   /* nits, 0 = default; see the file comment */
 static int run_converter(int sock) {
     drmtap_ctx *ctx = drmtap_open_render(NULL);
     if (!ctx) {
         conv_result_t r = { .ok = -1 };
         send_msg(sock, &r, sizeof(r), NULL, 0);
         return 0;
+    }
+    if (g_sdr_white && drmtap_set_sdr_white(ctx, g_sdr_white) != 0) {
+        fprintf(stderr, "converter: drmtap_set_sdr_white(%u): %s\n", g_sdr_white, drmtap_error(ctx));
     }
     uint8_t bytes[DRMTAP_PACKET_MAX_BYTES];
     int fds[DRMTAP_PACKET_MAX_FDS];
@@ -273,17 +284,19 @@ int main(int argc, char **argv) {
     if (frames < 1) {
         frames = 1;
     }
+    g_sdr_white = argc > 2 ? (uint32_t)strtoul(argv[2], NULL, 10) : 0u;
     printf("packet_capture: privileged packet export + unprivileged compose, %d frame%s\n",
            frames, frames == 1 ? "" : "s");
 
     /* A consumer that loads libdrmtap at run time (dlopen) cannot trust the version it
      * was built against. drmtap_abi() says which ABI levels the loaded library serves;
-     * the packet API needs level 2. A library without drmtap_abi() is level 1 (0.5.x):
+     * the packet API needs level 2, drmtap_set_sdr_white() level 3. A library without
+     * drmtap_abi() is level 1 (0.5.x):
      * a dlopen consumer treats a missing symbol the same way and stays on
      * drmtap_grab_desc() / drmtap_convert_dmabuf(). */
     uint32_t abi_cur = 0, abi_old = 0;
     drmtap_abi(&abi_cur, &abi_old);
-    if (abi_old > DRMTAP_ABI_LEVEL || abi_cur < 2) {
+    if (abi_old > DRMTAP_ABI_LEVEL || abi_cur < (g_sdr_white ? 3u : 2u)) {
         printf("  SKIP: library ABI levels %u..%u do not serve the packet API "
                "(built for level %d)\n", abi_old, abi_cur, DRMTAP_ABI_LEVEL);
         return 0;
