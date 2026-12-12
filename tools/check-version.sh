@@ -56,7 +56,8 @@ check "wrapper's libdrmtap-sys dependency" "$dver" "$ver"
 # to be a separate 0.3.x track, and that is precisely how -sys 0.5.0 shipped while the
 # published wrapper still depended on `^0.4.7` -- a range that cannot reach it -- so
 # crates.io users of the wrapper kept the old library with no warning anywhere.
-wver=$(sed -nE '0,/^version = "([0-9]+\.[0-9]+\.[0-9]+)"/s//\1/p' \
+# The first version line is the crate own one (awk, not GNU sed 0,/re/: macOS has BSD sed).
+wver=$(awk -F'"' '/^version = "[0-9]+\.[0-9]+\.[0-9]+"/ { print $2; exit }' \
     "$root/bindings/rust/libdrmtap/Cargo.toml")
 check "wrapper crate own version" "$wver" "$ver"
 
