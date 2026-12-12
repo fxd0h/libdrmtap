@@ -9,4 +9,9 @@
 # can or should free, so suppress it here — this keeps the ASan integration run
 # meaningful (a real, fixable leak still shows up instead of drowning in EGL
 # driver allocations).
-leak:drmtap_gpu_egl_available
+#
+# Matched by the Mesa libraries, not by our function name: a name would also
+# hide a real leak in libdrmtap code under drmtap_gpu_egl_available(). Every
+# leak an unsuppressed ASan run reports has one of these in its stack.
+leak:libEGL_mesa.so
+leak:libgallium
