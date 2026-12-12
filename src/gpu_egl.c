@@ -370,6 +370,7 @@ typedef struct {
     uint32_t hdr_tex_fail_h;
     int hdr_tex_logged_fallback;   /* said once per failure streak */
     int hdr_target_probed;         /* 0 = unprobed, 1 = supported, -1 = unsupported */
+    int hdr_test_single_pass;      /* tests only: take the single pass HDR compose */
     GLuint lut_texture;        /* 64x2 RGBA8 (row0=hi, row1=lo) for 16-bit CRTC GAMMA_LUT */
     uint8_t lut_uploaded;
     uint16_t uploaded_lut[DRMTAP_GAMMA_LUT_N * 3];
@@ -1053,6 +1054,9 @@ int drmtap_gpu_egl_skip_active(void) {
 }
 int drmtap_gpu_egl_hdr_target_probed(void) {
     return state.hdr_target_probed;
+}
+void drmtap_gpu_egl_test_single_pass(int on) {
+    state.hdr_test_single_pass = on;
 }
 
 /* Ensure the linear output texture matches the capture dimensions */
@@ -2307,7 +2311,7 @@ static int egl_compose_impl(drmtap_ctx *ctx, const drmtap_layer_set *set,
 
     int hdr_on = (ctx->cur_hdr_eotf == DRMTAP_EOTF_PQ) ? 1 : 0;
     int two_pass = 0;
-    if (hdr_on) {
+    if (hdr_on && !state.hdr_test_single_pass) {
         if (state.hdr_tex_retry_frames > 0) {
             if (width != state.hdr_tex_fail_w || height != state.hdr_tex_fail_h) {
                 state.hdr_tex_retry_frames = 0;
@@ -2521,6 +2525,9 @@ int drmtap_gpu_egl_skip_active(void) {
 }
 int drmtap_gpu_egl_hdr_target_probed(void) {
     return -1;
+}
+void drmtap_gpu_egl_test_single_pass(int on) {
+    (void)on;
 }
 
 #endif /* HAVE_EGL */

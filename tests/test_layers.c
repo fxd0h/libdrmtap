@@ -621,13 +621,15 @@ static void *hdr_two_pass_thread(void *arg) {
     int ov_pre = make_half_buf(a->ctrl, W, H, 0x80800000u, 0x80000000u);
     /* Opaque PQ highlight (code 180/255 ~ 655 nits) for u_peak_n check. */
     int ov_hi  = make_buf(a->ctrl, W, H, 0xffb4b4b4u, 0);
+    /* Opaque mid grey (PQ 0.5, ~92 nits) that the tone map does not saturate. */
+    int ov_mid = make_buf(a->ctrl, W, H, 0xff808080u, 0);
     uint8_t *out_cov = malloc((size_t)W * H * 4);
     uint8_t *out_pre = malloc((size_t)W * H * 4);
     if (!out_cov || !out_pre) {
         check(0, "HDR two-pass fixture: output buffer allocation failed");
         goto done;
     }
-    if (bg_blk < 0 || ov_cov < 0 || ov_pre < 0 || ov_hi < 0) {
+    if (bg_blk < 0 || ov_cov < 0 || ov_pre < 0 || ov_hi < 0 || ov_mid < 0) {
         printf("  SKIP: HDR two-pass udmabuf create failed\n");
         goto done;
     }
@@ -704,7 +706,20 @@ static void *hdr_two_pass_thread(void *arg) {
     int v_sw100 = out_cov[top_off + 2];
     check(rsw_set == 0 && rsw == 0 && v_sw100 >= 245 && v_sw100 <= 251,
           "HDR two-pass Pass 2 respects drmtap_set_sdr_white(100) (~248)");
+    /* The single pass fallback takes the SDR white too: an opaque mid grey
+     * (~227 at 203 nits) lifts at 100 nits. */
+    drmtap_gpu_egl_test_single_pass(1);
+    h.fds[1] = ov_mid; h.layers[1].fb_id = 3008;
+    h.layers[1].blend = DRMTAP_BLEND_NONE;
+    int rsp100 = gpu_compose(tctx, &h, out_cov);
+    int v_sp100 = out_cov[top_off + 2];
     drmtap_set_sdr_white(tctx, 0u);
+    h.layers[1].fb_id = 3009;
+    int rsp203 = gpu_compose(tctx, &h, out_cov);
+    int v_sp203 = out_cov[top_off + 2];
+    drmtap_gpu_egl_test_single_pass(0);
+    check(rsp100 == 0 && rsp203 == 0 && v_sp100 > v_sp203 + 10,
+          "HDR single pass fallback respects drmtap_set_sdr_white(100)");
 
     /* Peak luminance (u_peak_n): 655-nit highlight clips to ~255 at peak=400
      * and rolls off to ~246 at peak=4000. */
@@ -726,6 +741,7 @@ done:
     if (ov_cov >= 0) close(ov_cov);
     if (ov_pre >= 0) close(ov_pre);
     if (ov_hi >= 0) close(ov_hi);
+    if (ov_mid >= 0) close(ov_mid);
     drmtap_close(tctx);
     return NULL;
 }

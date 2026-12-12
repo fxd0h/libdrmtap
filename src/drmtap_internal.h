@@ -487,6 +487,8 @@ int drmtap_gpu_egl_skip_active(void);
  * 0 = not probed yet. For tests (so a GPU without half-float FBOs skips while
  * a broken two-pass path still fails). */
 int drmtap_gpu_egl_hdr_target_probed(void);
+/* Tests only: on this thread, HDR compose takes the single pass fallback. */
+void drmtap_gpu_egl_test_single_pass(int on);
 
 /* Convert a 16-bit/channel scanout (XR48/AR48/XB48/AB48) to XRGB8888.
  * bgr selects channel order (0 = XR48/AR48, 1 = XB48/AB48). When eotf is
