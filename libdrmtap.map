@@ -45,6 +45,7 @@
         drmtap_deswizzle;
         drmtap_convert_format;
         drmtap_tonemap_hdr10;
+        drmtap_tonemap_hdr10_white;
         drmtap_diff_frames;
     local:
         *;
