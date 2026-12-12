@@ -241,6 +241,10 @@ struct drmtap_ctx {
      * Gamma 2.2 into the plane and encodes PQ in the CRTC GAMMA_LUT). */
     drmtap_crtc_color_cache crtc_color_cache;
     int      logged_crtc_color_pipeline; /* said once when DEGAMMA_LUT or CTM is set */
+    /* The connector that drives crtc_id and the ids of its CRTC_ID and
+     * HDR_OUTPUT_METADATA properties, so a per-frame HDR read is one
+     * OBJ_GETPROPERTIES. hdr_conn_id 0 = not found yet. */
+    uint32_t hdr_conn_id, hdr_conn_crtc, hdr_conn_crtc_prop, hdr_conn_hdr_prop;
     uint8_t  cur_has_gamma_lut;
     uint16_t cur_gamma_lut[DRMTAP_GAMMA_LUT_N * 3];
 
