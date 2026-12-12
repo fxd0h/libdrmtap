@@ -191,20 +191,14 @@ static void read_crtc_gamma_lut(drmtap_ctx *ctx, uint32_t crtc_id) {
     }
 }
 
-static void read_hdr_metadata_direct(drmtap_ctx *ctx, uint32_t crtc_id) {
-    ctx->cur_hdr_eotf = 0;
-    ctx->cur_hdr_max_nits = 0;
-    ctx->cur_has_gamma_lut = 0;
-    if (crtc_id == 0) {
-        return;
-    }
+/* Find the connected connector bound to crtc_id and the ids of its CRTC_ID and
+ * HDR_OUTPUT_METADATA properties. Fills the hdr_conn_* cache; 0 when none. */
+static uint32_t find_hdr_connector(drmtap_ctx *ctx, uint32_t crtc_id) {
+    ctx->hdr_conn_id = 0;
     drmModeRes *res = drmModeGetResources(ctx->drm_fd);
     if (!res) {
-        return;
+        return 0;
     }
-    /* Match on the atomic CRTC_ID property (see connector_crtc_atomic), not the
-     * legacy encoder link. GetConnectorCurrent reads cached kernel state instead of
-     * forcing a hardware connector probe on every do_grab. */
     uint32_t conn_id = 0;
     for (int i = 0; i < res->count_connectors && conn_id == 0; i++) {
         drmModeConnector *conn =
@@ -220,47 +214,105 @@ static void read_hdr_metadata_direct(drmtap_ctx *ctx, uint32_t crtc_id) {
     }
     drmModeFreeResources(res);
     if (conn_id == 0) {
-        return;
+        return 0;
     }
     drmModeObjectProperties *props = drmModeObjectGetProperties(
         ctx->drm_fd, conn_id, DRM_MODE_OBJECT_CONNECTOR);
     if (!props) {
-        return;
+        return 0;
     }
+    uint32_t crtc_prop = 0, hdr_prop = 0;
     for (uint32_t p = 0; p < props->count_props; p++) {
         drmModePropertyRes *prop = drmModeGetProperty(ctx->drm_fd, props->props[p]);
         if (!prop) {
             continue;
         }
-        if (strcmp(prop->name, "HDR_OUTPUT_METADATA") == 0 &&
-            props->prop_values[p] != 0) {
-            drmModePropertyBlobRes *blob = drmModeGetPropertyBlob(
-                ctx->drm_fd, (uint32_t)props->prop_values[p]);
-#if HAVE_HDR_METADATA
-            if (blob && blob->data &&
-                blob->length >= sizeof(struct hdr_output_metadata)) {
-                const struct hdr_output_metadata *m = blob->data;
-                const struct hdr_metadata_infoframe *inf =
-                    &m->hdmi_metadata_type1;
-                ctx->cur_hdr_eotf = inf->eotf;
-                ctx->cur_hdr_max_nits = inf->max_cll
-                    ? inf->max_cll : inf->max_display_mastering_luminance;
-            }
-#endif
-            if (blob) {
-                drmModeFreePropertyBlob(blob);
-            }
+        if (strcmp(prop->name, "CRTC_ID") == 0) {
+            crtc_prop = prop->prop_id;
+        } else if (strcmp(prop->name, "HDR_OUTPUT_METADATA") == 0) {
+            hdr_prop = prop->prop_id;
         }
         drmModeFreeProperty(prop);
     }
     drmModeFreeObjectProperties(props);
+    if (crtc_prop == 0) {
+        return 0;
+    }
+    ctx->hdr_conn_id = conn_id;
+    ctx->hdr_conn_crtc = crtc_id;
+    ctx->hdr_conn_crtc_prop = crtc_prop;
+    ctx->hdr_conn_hdr_prop = hdr_prop;
+    return conn_id;
+}
+/* The HDR_OUTPUT_METADATA blob id of the connector cached for crtc_id, from one
+ * OBJ_GETPROPERTIES. Returns 0 and sets *ok when that connector still drives
+ * crtc_id (blob 0 = SDR); *ok stays 0 when the cache is stale. */
+static uint64_t cached_hdr_blob(drmtap_ctx *ctx, uint32_t crtc_id, int *ok) {
+    *ok = 0;
+    if (ctx->hdr_conn_id == 0 || ctx->hdr_conn_crtc != crtc_id) {
+        return 0;
+    }
+    drmModeObjectProperties *props = drmModeObjectGetProperties(
+        ctx->drm_fd, ctx->hdr_conn_id, DRM_MODE_OBJECT_CONNECTOR);
+    if (!props) {
+        return 0;
+    }
+    uint64_t crtc = 0, blob = 0;
+    for (uint32_t p = 0; p < props->count_props; p++) {
+        if (props->props[p] == ctx->hdr_conn_crtc_prop) {
+            crtc = props->prop_values[p];
+        } else if (ctx->hdr_conn_hdr_prop != 0 &&
+                   props->props[p] == ctx->hdr_conn_hdr_prop) {
+            blob = props->prop_values[p];
+        }
+    }
+    drmModeFreeObjectProperties(props);
+    if (crtc != crtc_id) {
+        return 0;
+    }
+    *ok = 1;
+    return blob;
+}
+static void read_hdr_metadata_direct(drmtap_ctx *ctx, uint32_t crtc_id) {
+    ctx->cur_hdr_eotf = 0;
+    ctx->cur_hdr_max_nits = 0;
+    ctx->cur_has_gamma_lut = 0;
+    if (crtc_id == 0) {
+        return;
+    }
+    int ok = 0;
+    uint64_t blob_id = cached_hdr_blob(ctx, crtc_id, &ok);
+    if (!ok) {
+        if (find_hdr_connector(ctx, crtc_id) == 0) {
+            return;
+        }
+        blob_id = cached_hdr_blob(ctx, crtc_id, &ok);
+        if (!ok) {
+            return;
+        }
+    }
+    if (blob_id != 0) {
+        /* Read fresh every time: the kernel reuses blob ids. */
+        drmModePropertyBlobRes *blob = drmModeGetPropertyBlob(ctx->drm_fd, (uint32_t)blob_id);
+#if HAVE_HDR_METADATA
+        if (blob && blob->data && blob->length >= sizeof(struct hdr_output_metadata)) {
+            const struct hdr_output_metadata *m = blob->data;
+            const struct hdr_metadata_infoframe *inf = &m->hdmi_metadata_type1;
+            ctx->cur_hdr_eotf = inf->eotf;
+            ctx->cur_hdr_max_nits = inf->max_cll
+                ? inf->max_cll : inf->max_display_mastering_luminance;
+        }
+#endif
+        if (blob) {
+            drmModeFreePropertyBlob(blob);
+        }
+    }
     if (ctx->cur_hdr_eotf == DRMTAP_EOTF_PQ) {
         drmtap_debug_log(ctx, "direct: HDR scanout eotf=%u peak=%u nits",
                          ctx->cur_hdr_eotf, ctx->cur_hdr_max_nits);
     }
     read_crtc_gamma_lut(ctx, crtc_id);
 }
-
 /* A context opened with crtc_id 0 captures the first CRTC that has a mode. It is chosen
  * once and kept in ctx->crtc_id, so every later call answers for the same CRTC. */
 static uint32_t select_first_active_crtc(drmtap_ctx *ctx) {
