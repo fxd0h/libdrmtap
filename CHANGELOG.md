@@ -106,8 +106,9 @@ compositor. ABI level 3.
 ### Tests and tools
 
 - The single pass HDR compose fallback has a test that it takes the SDR white.
-- `tests/lsan.supp` matches the Mesa libraries instead of `drmtap_gpu_egl_available`, which
-  also hid a leak in our own code below that function (a planted leak there was silent).
+- `tests/lsan.supp` matches only `egl_display_for_ctx`, where the EGL display is set up, instead
+  of `drmtap_gpu_egl_available`, which also hid a leak in our own code below it. Checked with
+  planted leaks: one there and an EGLImage that is never destroyed are both reported now.
 - `tools/check-version.sh` works on macOS (it used a GNU-only sed form).
 
 ### Docs

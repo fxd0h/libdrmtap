@@ -245,8 +245,8 @@ static uint32_t find_hdr_connector(drmtap_ctx *ctx, uint32_t crtc_id) {
     return conn_id;
 }
 /* The HDR_OUTPUT_METADATA blob id of the connector cached for crtc_id, from one
- * OBJ_GETPROPERTIES. Returns 0 and sets *ok when that connector still drives
- * crtc_id (blob 0 = SDR); *ok stays 0 when the cache is stale. */
+ * OBJ_GETPROPERTIES, with *ok set when that connector still drives crtc_id
+ * (blob 0 = SDR). Returns 0 with *ok 0 when the cache is stale. */
 static uint64_t cached_hdr_blob(drmtap_ctx *ctx, uint32_t crtc_id, int *ok) {
     *ok = 0;
     if (ctx->hdr_conn_id == 0 || ctx->hdr_conn_crtc != crtc_id) {
@@ -307,7 +307,7 @@ static void read_hdr_metadata_direct(drmtap_ctx *ctx, uint32_t crtc_id) {
             drmModeFreePropertyBlob(blob);
         }
     }
-    if (ctx->cur_hdr_eotf == DRMTAP_EOTF_PQ) {
+    if (ctx->cur_hdr_eotf == DRMTAP_EOTF_PQ || ctx->cur_hdr_eotf == DRMTAP_EOTF_HLG) {
         drmtap_debug_log(ctx, "direct: HDR scanout eotf=%u peak=%u nits",
                          ctx->cur_hdr_eotf, ctx->cur_hdr_max_nits);
     }

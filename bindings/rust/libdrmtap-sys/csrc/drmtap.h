@@ -454,8 +454,8 @@ typedef struct {
     uint32_t offsets[4];    /**< Per-plane byte offsets into the DMA-BUF */
     uint32_t pitches[4];    /**< Per-plane strides in bytes; pitches[0] is the
                                  main surface stride */
-    uint32_t hdr_eotf;      /**< DRMTAP_EOTF_*: PQ triggers the HDR->SDR
-                                 tone-map during conversion */
+    uint32_t hdr_eotf;      /**< DRMTAP_EOTF_*: PQ (and since 0.6.2 HLG)
+                                 triggers the HDR->SDR tone-map */
     uint32_t hdr_max_nits;  /**< Mastering/content peak luminance (cd/m2),
                                  0 = unknown */
 } drmtap_dmabuf_desc;
