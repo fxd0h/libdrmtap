@@ -222,9 +222,11 @@ static uint32_t find_hdr_connector(drmtap_ctx *ctx, uint32_t crtc_id) {
         return 0;
     }
     uint32_t crtc_prop = 0, hdr_prop = 0;
+    int incomplete = 0;
     for (uint32_t p = 0; p < props->count_props; p++) {
         drmModePropertyRes *prop = drmModeGetProperty(ctx->drm_fd, props->props[p]);
         if (!prop) {
+            incomplete = 1;   /* it may have been HDR_OUTPUT_METADATA */
             continue;
         }
         if (strcmp(prop->name, "CRTC_ID") == 0) {
@@ -235,7 +237,9 @@ static uint32_t find_hdr_connector(drmtap_ctx *ctx, uint32_t crtc_id) {
         drmModeFreeProperty(prop);
     }
     drmModeFreeObjectProperties(props);
-    if (crtc_prop == 0) {
+    /* Cache only a complete scan, so a failed lookup is retried next frame
+     * instead of fixing the connector as one without HDR metadata. */
+    if (crtc_prop == 0 || incomplete) {
         return 0;
     }
     ctx->hdr_conn_id = conn_id;
