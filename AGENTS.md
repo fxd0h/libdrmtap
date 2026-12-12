@@ -345,8 +345,9 @@ This is optional and has no effect on PR review.
    (`HDR_OUTPUT_METADATA`, PQ), `AR30`/`XR30` and 16-bit `XR48`/`AR48`/`XB48`/`AB48`
    scanouts are PQ-decoded, BT.2020 → BT.709 gamut-mapped, tone-mapped and
    sRGB-encoded to 8-bit, in both the CPU and the EGL (tiled) paths. Plain SDR
-   10-bit gets a straight bit-depth reduction. `P010` (overlay-video YUV) and HLG
-   are **not** tone-mapped — don't claim those as HDR-supported.
+   10-bit gets a straight bit-depth reduction. Since 0.6.2 HLG is tone-mapped too
+   (BT.2100 OOTF) and `P010` planes are decoded and tone-mapped on the GPU; both are
+   checked only with synthetic buffers, so say that when claiming them.
 
 ### When Writing Tests
 

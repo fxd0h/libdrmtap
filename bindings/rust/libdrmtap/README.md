@@ -8,7 +8,7 @@ Capture the screen at the kernel level: login screens, Wayland, headless — no 
 converted, or a linear 8-bit scanout in its own order (`Frame::format()` says which,
 e.g. `XBGR8888` is R, G, B in memory). Tiled/compressed framebuffers are GPU-detiled,
 and **HDR10** scanouts (PQ/BT.2020) are tone-mapped to SDR when the connector
-reports HDR (`P010` overlay-video and HLG excepted). The CRTC `GAMMA_LUT` that KWin 6
+reports HDR (PQ, or HLG since 0.6.2; a `P010` video plane needs the EGL backend). The CRTC `GAMMA_LUT` that KWin 6
 programs in HDR is applied before the PQ decode, except when the CRTC also has a
 `DEGAMMA_LUT` or `CTM` set: then it is skipped and the colours can be off. `grab()` converts nothing: its
 frame is the scanout as it is, in the format `Frame::format()` names.

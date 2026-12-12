@@ -75,8 +75,8 @@ compositor such as KWin 6 programs the PQ curve there (skipped, with the colours
 possibly off, when the CRTC also has a `DEGAMMA_LUT` or `CTM`; not carried by
 `drmtap_grab_desc()`/`drmtap_convert_dmabuf()`, only by the packet API), PQ decode, BT.2020 → BT.709
 gamut, a highlight-preserving curve, then sRGB. Plain SDR 10-bit gets a straight
-bit-depth reduction; HLG falls back to that reduction and `P010` (overlay-video
-YUV) is not handled.
+bit-depth reduction. Since 0.6.2 HLG goes through the BT.2100 OOTF and the same
+roll-off, and `P010` (overlay-video YUV) is decoded and tone-mapped on the GPU.
 
 ## Usage
 

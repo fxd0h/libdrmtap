@@ -118,7 +118,7 @@ pub struct drmtap_dmabuf_desc {
 
 /// ABI level of the bundled C library (`DRMTAP_ABI_LEVEL` in drmtap.h): 1 = the
 /// 0.5.x API, 2 = 0.6.0 (adds the packet API), 3 = 0.6.2 (adds
-/// `drmtap_set_sdr_white`). See `drmtap_abi()`.
+/// `drmtap_set_sdr_white` and `drmtap_tonemap_hdr10_white`). See `drmtap_abi()`.
 pub const DRMTAP_ABI_LEVEL: u32 = 3;
 /// Largest libdrmtap packet in bytes (multi-plane split capture, 0.6.0).
 pub const DRMTAP_PACKET_MAX_BYTES: usize = 1024;

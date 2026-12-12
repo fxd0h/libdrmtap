@@ -9,7 +9,8 @@ could not reach 0.5.0 - so the shared line only actually holds from 0.5.1.
 ## [0.6.2] - 2026-12-12
 
 HDR screens from KWin 6, and windows blended over them, now come out the way the display
-shows them. A consumer can pass the SDR white of the compositor. ABI level 3.
+shows them, HLG screens are tone-mapped too, and a consumer can pass the SDR white of the
+compositor. ABI level 3.
 
 ### Fixed: HDR multi-plane compose blends before CRTC GAMMA_LUT / PQ tone-mapping (#78)
 
@@ -75,9 +76,11 @@ shows them. A consumer can pass the SDR white of the compositor. ABI level 3.
   from the DRM fd of the library (unprivileged KMS read), so no helper wire change is needed
   and 0.6.0/0.6.1 helpers also get the fix.
 - `drmtap_grab_mapped_fast()` now refreshes connector HDR metadata and CRTC `GAMMA_LUT` on
-  every frame so live HDR/SDR switches take effect without reopening the context. On an SDR
-  desktop this increases per-frame ioctl count from ~25 to ~75 (measured wall-clock time for
-  1000 frames is unchanged).
+  every frame so live HDR/SDR switches take effect without reopening the context. The read
+  keeps the connector that drives the CRTC and its property ids, so it is one
+  `OBJ_GETPROPERTIES` a frame: on an SDR desktop the fast path does 27 ioctls a frame (0.6.1:
+  25) and a packet grab 16 (0.6.1: 64). Measured on i915 and amdgpu; a live HDR to SDR switch
+  shows on the next frame.
 
 ### Changed: HDR packet compatibility
 
@@ -86,6 +89,26 @@ shows them. A consumer can pass the SDR white of the compositor. ABI level 3.
   `GAMMA_LUT`. SDR packets remain unchanged (flags `0`, compatible back to 0.6.0), while HDR
   packets carrying the LUT trailer require 0.6.2 or later on both exporter and converter
   (a 0.6.0/0.6.1 `drmtap_convert_packet()` rejects non-zero packet flags with `-EINVAL`).
+
+### Added: HLG, and P010 planes on HDR screens
+
+- An HLG scanout (`DRMTAP_EOTF_HLG`) was reduced to 8 bits like SDR. It now goes through the
+  BT.2100 inverse OETF and OOTF for a display of the peak the metadata gives (1000 nits when
+  unknown), then the same gamut, roll-off and sRGB as PQ, on the CPU (10 and 16 bit) and on
+  the GPU. Grey code 0.75 at 1000 nits, the BT.2408 reference white, gives 244 on both, the
+  value the BT.2100 formulas give. The CRTC `GAMMA_LUT` stays a PQ thing.
+- A `P010` plane (and the other YUV formats) is decoded on the GPU and tone-mapped like an RGB
+  one: mid grey gives 126 on SDR and 175 on PQ at 418 nits, the same as an RGB grey. It needs
+  the EGL backend. Both checked with synthetic buffers only.
+- `drmtap_tonemap_hdr10_white()`: `drmtap_tonemap_hdr10()` with the SDR white as an argument,
+  for callers without a context (ABI level 3).
+
+### Tests and tools
+
+- The single pass HDR compose fallback has a test that it takes the SDR white.
+- `tests/lsan.supp` matches the Mesa libraries instead of `drmtap_gpu_egl_available`, which
+  also hid a leak in our own code below that function (a planted leak there was silent).
+- `tools/check-version.sh` works on macOS (it used a GNU-only sed form).
 
 ### Docs
 
