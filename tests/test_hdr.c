@@ -194,8 +194,8 @@ static void test_gamma_lut(void) {
     uint32_t ab30 = (3u << 30) | (bi << 20) | (gi << 10) | ri;
 
     uint32_t out_bug = 0, out_fix = 0;
-    TEST_ASSERT(drmtap_tonemap_hdr10_lut(&ab30, &out_bug, 1, 1, 4, 4, 0x30334241u, 391, NULL) == 0);
-    TEST_ASSERT(drmtap_tonemap_hdr10_lut(&ab30, &out_fix, 1, 1, 4, 4, 0x30334241u, 391, resampled) == 0);
+    TEST_ASSERT(drmtap_tonemap_hdr10_lut(&ab30, &out_bug, 1, 1, 4, 4, 0x30334241u, 391, NULL, 0u) == 0);
+    TEST_ASSERT(drmtap_tonemap_hdr10_lut(&ab30, &out_fix, 1, 1, 4, 4, 0x30334241u, 391, resampled, 0u) == 0);
     int g_bug = (int)((out_bug >> 8) & 0xFF);
     int g_fix = (int)((out_fix >> 8) & 0xFF);
     int b_fix = (int)(out_fix & 0xFF);
@@ -230,9 +230,9 @@ static void test_gamma_lut(void) {
     uint32_t gray_xr30 = (3u << 30) | (half10 << 20) | (half10 << 10) | half10;
     uint32_t out_xr30 = 0, out_ab30 = 0;
     TEST_ASSERT(drmtap_tonemap_hdr10_lut(&gray_xr30, &out_xr30, 1, 1, 4, 4,
-                                         0x30335258u, 1000, ch_lut) == 0);
+                                         0x30335258u, 1000, ch_lut, 0u) == 0);
     TEST_ASSERT(drmtap_tonemap_hdr10_lut(&gray_xr30, &out_ab30, 1, 1, 4, 4,
-                                         0x30334241u, 1000, ch_lut) == 0);
+                                         0x30334241u, 1000, ch_lut, 0u) == 0);
     int r30 = (int)((out_xr30 >> 16) & 0xFF);
     int g30 = (int)((out_xr30 >> 8) & 0xFF);
     int b30 = (int)(out_xr30 & 0xFF);
@@ -242,9 +242,9 @@ static void test_gamma_lut(void) {
     uint16_t gray16[4] = { 0x8000u, 0x8000u, 0x8000u, 0xFFFFu };
     uint32_t out_rgb16 = 0, out_bgr16 = 0;
     TEST_ASSERT(drmtap_convert_rgb16_lut(gray16, &out_rgb16, 1, 1, 8, 4, 0,
-                                         DRMTAP_EOTF_PQ, 1000, ch_lut) == 0);
+                                         DRMTAP_EOTF_PQ, 1000, ch_lut, 0u) == 0);
     TEST_ASSERT(drmtap_convert_rgb16_lut(gray16, &out_bgr16, 1, 1, 8, 4, 1,
-                                         DRMTAP_EOTF_PQ, 1000, ch_lut) == 0);
+                                         DRMTAP_EOTF_PQ, 1000, ch_lut, 0u) == 0);
     TEST_ASSERT(out_rgb16 == out_bgr16);
     int r16 = (int)((out_rgb16 >> 16) & 0xFF);
     int g16 = (int)((out_rgb16 >> 8) & 0xFF);
@@ -254,11 +254,58 @@ static void test_gamma_lut(void) {
            r30, g30, b30, r16, g16, b16);
 }
 
+static void test_sdr_white(void) {
+    /* A 100-nit SDR white pixel maps to ~186 under the default 203-nit
+     * reference, and lifts to ~244 when normalized to sdr_white = 100 nits. */
+    uint32_t px100 = ar30_gray(100.0);
+    uint32_t out_def = 0, out_203 = 0, out_100 = 0;
+    TEST_ASSERT(drmtap_tonemap_hdr10_lut(&px100, &out_def, 1, 1, 4, 4,
+                                         0x30335258u, 418, NULL, 0u) == 0);
+    TEST_ASSERT(drmtap_tonemap_hdr10_lut(&px100, &out_203, 1, 1, 4, 4,
+                                         0x30335258u, 418, NULL, 203u) == 0);
+    TEST_ASSERT(drmtap_tonemap_hdr10_lut(&px100, &out_100, 1, 1, 4, 4,
+                                         0x30335258u, 418, NULL, 100u) == 0);
+    TEST_ASSERT(out_def == out_203);
+    int r_def = (int)((out_def >> 16) & 0xFF);
+    int r_100 = (int)((out_100 >> 16) & 0xFF);
+    TEST_ASSERT(r_def < 195);
+    TEST_ASSERT(r_100 >= 240 && r_100 <= 250);
+
+    /* Same check on 16-bit PQ path. */
+    uint16_t px16[4];
+    xr48_gray(100.0, px16);
+    uint32_t out16 = 0;
+    TEST_ASSERT(drmtap_convert_rgb16_lut(px16, &out16, 1, 1, 8, 4, 0,
+                                         DRMTAP_EOTF_PQ, 418, NULL, 100u) == 0);
+    int r16 = (int)((out16 >> 16) & 0xFF);
+    TEST_ASSERT(r16 >= 240 && r16 <= 250);
+
+    /* Public setter validation (default, valid values, 0 reset, out-of-range). */
+    drmtap_ctx *rctx = drmtap_open_render(NULL);
+    if (rctx) {
+        TEST_ASSERT(rctx->sdr_white_nits == DRMTAP_SDR_WHITE_DEFAULT);
+        TEST_ASSERT(drmtap_set_sdr_white(rctx, 177u) == 0);
+        TEST_ASSERT(rctx->sdr_white_nits == 177u);
+        TEST_ASSERT(drmtap_set_sdr_white(rctx, 1u) == -EINVAL);
+        TEST_ASSERT(drmtap_set_sdr_white(rctx, 9u) == -EINVAL);
+        TEST_ASSERT(drmtap_set_sdr_white(rctx, 10001u) == -EINVAL);
+        TEST_ASSERT(rctx->sdr_white_nits == 177u); /* unchanged on error */
+        TEST_ASSERT(drmtap_set_sdr_white(rctx, 10u) == 0);
+        TEST_ASSERT(drmtap_set_sdr_white(rctx, 10000u) == 0);
+        TEST_ASSERT(drmtap_set_sdr_white(rctx, 0u) == 0);
+        TEST_ASSERT(rctx->sdr_white_nits == DRMTAP_SDR_WHITE_DEFAULT);
+        drmtap_close(rctx);
+    }
+    printf("  PASS: custom SDR white + drmtap_set_sdr_white (100 nits: %d -> %d, rgb16=%d)\n",
+           r_def, r_100, r16);
+}
+
 int main(void) {
     printf("Running HDR tone-map tests...\n");
     test_curve();
     test_rgb16();
     test_gamma_lut();
+    test_sdr_white();
     test_unsupported();
     printf("All HDR tests passed!\n");
     return 0;

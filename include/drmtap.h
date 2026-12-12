@@ -1061,6 +1061,32 @@ int drmtap_drm_fd(drmtap_ctx *ctx);
  */
 int drmtap_set_output_buffer(drmtap_ctx *ctx, void *dst, size_t len);
 
+/**
+ * @brief Set the SDR diffuse white luminance (in nits) for HDR10 -> SDR tone-mapping.
+ *
+ * By default libdrmtap normalizes PQ HDR scanouts against BT.2408 reference
+ * white (203 nits). Compositors such as KWin 6 scale SDR desktop content inside
+ * an HDR scanout according to the user's brightness slider (exposed to the
+ * consumer as reference_lum in Wayland wp_image_description_info_v1.luminances,
+ * reached through wp_color_management_output_v1), so SDR white in the scanout
+ * can sit well below 203 nits. Setting the actual reference white here keeps
+ * captured SDR content at normal brightness while preserving HDR highlight
+ * roll-off.
+ *
+ * Works on both capture (drmtap_open()) and render-only (drmtap_open_render())
+ * contexts and persists across frames until changed again. In split capture
+ * (drmtap_grab_desc() / drmtap_grab_packet()), call this on the context that
+ * converts (drmtap_convert_dmabuf() / drmtap_convert_packet()): neither
+ * drmtap_dmabuf_desc nor the packet carries it, so a call on the exporter
+ * context has no effect. Pass 0 to reset to the default (203 nits). Ignored on
+ * SDR scanouts.
+ *
+ * @param ctx  Capture or render context
+ * @param nits Reference white in cd/m^2 (0 = default 203, or 10..10000)
+ * @return 0 on success, -EINVAL on a NULL ctx or an out-of-range value
+ */
+int drmtap_set_sdr_white(drmtap_ctx *ctx, uint32_t nits);
+
 /* ========================================================================= */
 /* Pixel Conversion                                                          */
 /* ========================================================================= */

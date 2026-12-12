@@ -550,6 +550,17 @@ impl DrmTap {
             raw,
         })
     }
+
+    /// Set the SDR diffuse white luminance (in nits) for HDR10 -> SDR tone-mapping.
+    ///
+    /// Pass `0` to reset to the BT.2408 default (`203` nits), or a value in
+    /// `10..=10000` (e.g. `reference_lum` from Wayland
+    /// `wp_image_description_info_v1.luminances` via
+    /// `wp_color_management_output_v1`). Persists across frames until changed again.
+    pub fn set_sdr_white(&mut self, nits: u32) -> Result<()> {
+        let ret = unsafe { ffi::drmtap_set_sdr_white(self.ctx.0, nits) };
+        check(self.ctx.0, ret)
+    }
 }
 
 /// A captured frame. Automatically released on drop.

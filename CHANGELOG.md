@@ -8,6 +8,18 @@ could not reach 0.5.0 - so the shared line only actually holds from 0.5.1.
 
 ## [Unreleased]
 
+### Added: `drmtap_set_sdr_white()` for HDR10 -> SDR tone-mapping
+
+- Added `drmtap_set_sdr_white(ctx, nits)` (and Rust `DrmTap::set_sdr_white()` /
+  `libdrmtap_sys::drmtap_set_sdr_white`).
+- Accepts `0` (reset to BT.2408 default 203 nits) or `10..10000` nits, persists across
+  frames on capture and render-only contexts (in split capture, set on the converter
+  context), and drives both EGL shaders (`u_sdr_white`) and CPU HDR tone-mapping paths
+  (`AR30`/`AB30`/`RGB16`). Consumers that talk to the compositor (e.g. `reference_lum`
+  from Wayland `wp_image_description_info_v1.luminances` via
+  `wp_color_management_output_v1`) can pass the live SDR white so dimming the HDR
+  brightness slider does not turn captured SDR content dark grey.
+
 ### Fixed: garbage from a bit-6 swizzled Intel scanout read on the CPU
 
 - On i915 up to gen7 the memory controller can swap address bit 6 of a tiled buffer,

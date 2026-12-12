@@ -41,6 +41,7 @@
         drmtap_crtc_refresh;
         drmtap_drm_fd;
         drmtap_set_output_buffer;
+        drmtap_set_sdr_white;
         drmtap_deswizzle;
         drmtap_convert_format;
         drmtap_tonemap_hdr10;

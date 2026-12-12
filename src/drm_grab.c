@@ -2287,7 +2287,7 @@ static int reduce_linear_to_xrgb8888(drmtap_ctx *ctx, void *data,
         if (hdr) {
             ret = drmtap_tonemap_hdr10_lut(data, out,
                     frame->width, frame->height, frame->stride, dst_stride,
-                    fmt, ctx->cur_hdr_max_nits, glut);
+                    fmt, ctx->cur_hdr_max_nits, glut, ctx->sdr_white_nits);
         } else {
             ret = drmtap_convert_format(data, out,
                     frame->width, frame->height, frame->stride, dst_stride,
@@ -2297,7 +2297,8 @@ static int reduce_linear_to_xrgb8888(drmtap_ctx *ctx, void *data,
         int bgr = (fmt == DRMTAP_FMT_XB48 || fmt == DRMTAP_FMT_AB48);
         ret = drmtap_convert_rgb16_lut(data, out,
                 frame->width, frame->height, frame->stride, dst_stride,
-                bgr, ctx->cur_hdr_eotf, ctx->cur_hdr_max_nits, glut);
+                bgr, ctx->cur_hdr_eotf, ctx->cur_hdr_max_nits, glut,
+                ctx->sdr_white_nits);
     } else {
         /* Half-float FP16 (XR4H family): linear-light decode + sRGB re-encode. */
         int bgr = (fmt == DRMTAP_FMT_XB4H || fmt == DRMTAP_FMT_AB4H);
@@ -2563,7 +2564,8 @@ static int gpu_auto_process(drmtap_ctx *ctx, void *data,
                         frame->width, frame->height,
                         frame->stride, frame->stride,
                         frame->format, ctx->cur_hdr_max_nits,
-                        ctx->cur_has_gamma_lut ? ctx->cur_gamma_lut : NULL);
+                        ctx->cur_has_gamma_lut ? ctx->cur_gamma_lut : NULL,
+                        ctx->sdr_white_nits);
                 } else {
                     drmtap_debug_log(ctx,
                         "auto-process: SDR 10-bit AR30 -> 8-bit XRGB8888");

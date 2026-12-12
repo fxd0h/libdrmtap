@@ -41,6 +41,12 @@
  * Far above any real scanout; the byte cap above is what actually binds. */
 #define DRMTAP_MAX_DIM 32768u
 
+/* Default BT.2408 reference graphics/diffuse white (nits). Unless overridden
+ * via drmtap_set_sdr_white(), this luminance maps to SDR 1.0 during HDR10 ->
+ * SDR tone-mapping so SDR-range content keeps normal brightness and only true
+ * highlights above it roll off. */
+#define DRMTAP_SDR_WHITE_DEFAULT 203u
+
 /* The primary plane rectangle: which region of the framebuffer the plane reads and
  * where it lands on the CRTC. Whole pixels (the kernel SRC_* properties are 16.16
  * fixed point; the fractional part is dropped by the reader). `valid` is 0 when the
@@ -229,6 +235,7 @@ struct drmtap_ctx {
     int      rot_prop_state;
     uint32_t cur_hdr_eotf;     /* DRMTAP_EOTF_* */
     uint32_t cur_hdr_max_nits; /* peak luminance, 0 = unknown */
+    uint32_t sdr_white_nits;   /* effective SDR white in nits (default DRMTAP_SDR_WHITE_DEFAULT) */
     /* CRTC color-pipeline property-id cache (GAMMA_LUT, DEGAMMA_LUT, CTM) and
      * current-frame GAMMA_LUT payload for PQ HDR scanouts (KWin 6 renders
      * Gamma 2.2 into the plane and encodes PQ in the CRTC GAMMA_LUT). */
@@ -482,17 +489,20 @@ int drmtap_convert_rgb16(const void *src, void *dst,
                          int bgr, uint32_t eotf, uint32_t max_nits);
 
 /* Internal variants of HDR10 / RGB16 tone-mapping that optionally apply a
- * DRMTAP_GAMMA_LUT_N RGB16 CRTC GAMMA_LUT before PQ decoding (NULL = none). */
+ * DRMTAP_GAMMA_LUT_N RGB16 CRTC GAMMA_LUT before PQ decoding (NULL = none)
+ * and normalize SDR white to sdr_white_nits (0 = default 203 nits). */
 int drmtap_tonemap_hdr10_lut(const void *src, void *dst,
                              uint32_t width, uint32_t height,
                              uint32_t src_stride, uint32_t dst_stride,
                              uint32_t src_format, uint32_t max_nits,
-                             const uint16_t *gamma_lut);
+                             const uint16_t *gamma_lut,
+                             uint32_t sdr_white_nits);
 int drmtap_convert_rgb16_lut(const void *src, void *dst,
                              uint32_t width, uint32_t height,
                              uint32_t src_stride, uint32_t dst_stride,
                              int bgr, uint32_t eotf, uint32_t max_nits,
-                             const uint16_t *gamma_lut);
+                             const uint16_t *gamma_lut,
+                             uint32_t sdr_white_nits);
 
 /* Reduce a half-float (FP16) scanout -- XRGB16161616F ('XR4H') and its BGR/alpha
  * siblings, 8 bytes/pixel -- to 8-bit XRGB8888. FP16 carries linear light, decoded

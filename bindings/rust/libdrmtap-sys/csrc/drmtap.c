@@ -306,6 +306,7 @@ static drmtap_ctx *drmtap_open_impl(const drmtap_config *config) {
     ctx->drm_fd = -1;
     ctx->helper_pid = -1;
     ctx->helper_fd = -1;
+    ctx->sdr_white_nits = DRMTAP_SDR_WHITE_DEFAULT;
     
     for (int i = 0; i < DRMTAP_FAST_SLOTS; i++) {
         ctx->fast_slots[i].prime_fd = -1;
@@ -708,6 +709,7 @@ static drmtap_ctx *drmtap_open_render_impl(const char *render_node) {
     ctx->helper_pid = -1;
     ctx->helper_fd = -1;
     ctx->is_render_only = 1;
+    ctx->sdr_white_nits = DRMTAP_SDR_WHITE_DEFAULT;
     for (int i = 0; i < DRMTAP_FAST_SLOTS; i++) {
         ctx->fast_slots[i].prime_fd = -1;
     }
@@ -886,5 +888,27 @@ static int drmtap_set_output_buffer_impl(drmtap_ctx *ctx, void *dst, size_t len)
     ctx->user_out = dst;
     ctx->user_out_len = len;
     drmtap_debug_log(ctx, "output buffer set: %p (%zu bytes)", dst, len);
+    return 0;
+}
+
+static int drmtap_set_sdr_white_impl(drmtap_ctx *ctx, uint32_t nits);
+/* Public entry: see drmtap_error_ensure (every error return leaves a message). */
+int drmtap_set_sdr_white(drmtap_ctx *ctx, uint32_t nits) {
+    unsigned mark = drmtap_error_mark(ctx);
+    return drmtap_error_ensure(ctx, mark, drmtap_set_sdr_white_impl(ctx, nits),
+                               "drmtap_set_sdr_white");
+}
+static int drmtap_set_sdr_white_impl(drmtap_ctx *ctx, uint32_t nits) {
+    if (!ctx) {
+        return -EINVAL;
+    }
+    if (nits != 0u && (nits < 10u || nits > 10000u)) {
+        drmtap_set_error(ctx, "sdr white %u nits out of range "
+                              "(0 = default 203, or 10..10000)", nits);
+        return -EINVAL;
+    }
+    ctx->sdr_white_nits = nits ? nits : DRMTAP_SDR_WHITE_DEFAULT;
+    drmtap_debug_log(ctx, "HDR SDR white set: %u nits%s",
+                     ctx->sdr_white_nits, nits ? "" : " (default)");
     return 0;
 }

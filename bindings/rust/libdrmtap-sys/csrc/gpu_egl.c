@@ -448,6 +448,7 @@ static const char *fragment_shader_src =
     "uniform int u_has_lut;\n"
     "uniform int u_hdr;\n"
     "uniform float u_peak_n;\n"
+    "uniform float u_sdr_white;\n"
     "varying vec2 v_texcoord;\n"
     "vec3 sample_lut_at(float idx) {\n"
     "    float u = (idx + 0.5) / 64.0;\n"
@@ -499,10 +500,9 @@ static const char *fragment_shader_src =
     "        float r =  1.660491 * R - 0.587641 * G - 0.072850 * B;\n"
     "        float g = -0.124550 * R + 1.132900 * G - 0.008349 * B;\n"
     "        float b = -0.018151 * R - 0.100579 * G + 1.118730 * B;\n"
-    "        float w = 203.0;\n"
-    "        r = srgb_oetf(knee_curve(max(r, 0.0) / w, u_peak_n));\n"
-    "        g = srgb_oetf(knee_curve(max(g, 0.0) / w, u_peak_n));\n"
-    "        b = srgb_oetf(knee_curve(max(b, 0.0) / w, u_peak_n));\n"
+    "        r = srgb_oetf(knee_curve(max(r, 0.0) / u_sdr_white, u_peak_n));\n"
+    "        g = srgb_oetf(knee_curve(max(g, 0.0) / u_sdr_white, u_peak_n));\n"
+    "        b = srgb_oetf(knee_curve(max(b, 0.0) / u_sdr_white, u_peak_n));\n"
     "        gl_FragColor = vec4(b, g, r, c.a);\n"
     "    } else {\n"
     "        gl_FragColor = vec4(c.b, c.g, c.r, c.a);\n"
@@ -1374,6 +1374,14 @@ int drmtap_gpu_egl_available(drmtap_ctx *ctx) {
  * @param out_size  Output: size of the allocated buffer
  * @return 0 on success, negative errno on error
  */
+static void set_hdr_tonemap_uniforms(GLuint prog, const drmtap_ctx *ctx) {
+    uint32_t mn = (ctx->cur_hdr_max_nits > 0) ? ctx->cur_hdr_max_nits : 1000u;
+    float sdr_w = (float)ctx->sdr_white_nits;
+    glUniform1f(glGetUniformLocation(prog, "u_sdr_white"), sdr_w);
+    glUniform1f(glGetUniformLocation(prog, "u_peak_n"),
+                (float)((double)mn / (double)sdr_w));
+}
+
 static int egl_convert_impl(drmtap_ctx *ctx,
                             int dma_buf_fd,
                             uint32_t width, uint32_t height,
@@ -1611,15 +1619,10 @@ static int egl_convert_impl(drmtap_ctx *ctx,
     if (ret != 0) {
         goto cleanup;
     }
-    {
-        uint32_t mn = (ctx->cur_hdr_max_nits > 0)
-                          ? ctx->cur_hdr_max_nits : 1000u;
-        glUniform1f(glGetUniformLocation(state.program, "u_peak_n"),
-                    (float)((double)mn / 203.0));
-    }
+    set_hdr_tonemap_uniforms(state.program, ctx);
     if (hdr_on) {
-        drmtap_debug_log(ctx, "EGL: HDR tone-map in shader (peak=%u nits)",
-                         ctx->cur_hdr_max_nits);
+        drmtap_debug_log(ctx, "EGL: HDR tone-map in shader (peak=%u nits, sdr_white=%u nits)",
+                         ctx->cur_hdr_max_nits, ctx->sdr_white_nits);
     }
 
     /* Fullscreen triangle strip.
@@ -1767,6 +1770,7 @@ static const char *compose_fs_src =
     "uniform int u_has_lut;\n"
     "uniform int u_hdr;\n"
     "uniform float u_peak_n;\n"
+    "uniform float u_sdr_white;\n"
     "uniform float u_alpha;\n"
     "uniform int u_blend;\n"
     "varying vec2 v_texcoord;\n"
@@ -1821,10 +1825,9 @@ static const char *compose_fs_src =
     "        float r =  1.660491 * R - 0.587641 * G - 0.072850 * B;\n"
     "        float g = -0.124550 * R + 1.132900 * G - 0.008349 * B;\n"
     "        float b = -0.018151 * R - 0.100579 * G + 1.118730 * B;\n"
-    "        float w = 203.0;\n"
-    "        rgb = vec3(srgb_oetf(knee_curve(max(r, 0.0) / w, u_peak_n)),\n"
-    "                   srgb_oetf(knee_curve(max(g, 0.0) / w, u_peak_n)),\n"
-    "                   srgb_oetf(knee_curve(max(b, 0.0) / w, u_peak_n)));\n"
+    "        rgb = vec3(srgb_oetf(knee_curve(max(r, 0.0) / u_sdr_white, u_peak_n)),\n"
+    "                   srgb_oetf(knee_curve(max(g, 0.0) / u_sdr_white, u_peak_n)),\n"
+    "                   srgb_oetf(knee_curve(max(b, 0.0) / u_sdr_white, u_peak_n)));\n"
     "    }\n"
     "    float a;\n"
     "    if (u_blend == 2) {\n"
@@ -2142,10 +2145,7 @@ static int egl_compose_impl(drmtap_ctx *ctx, const drmtap_layer_set *set,
     if (ret != 0) {
         goto cleanup;
     }
-    {
-        uint32_t mn = (ctx->cur_hdr_max_nits > 0) ? ctx->cur_hdr_max_nits : 1000u;
-        glUniform1f(glGetUniformLocation(prog, "u_peak_n"), (float)((double)mn / 203.0));
-    }
+    set_hdr_tonemap_uniforms(prog, ctx);
     GLint loc_alpha = glGetUniformLocation(prog, "u_alpha");
     GLint loc_blend = glGetUniformLocation(prog, "u_blend");
     glEnable(GL_BLEND);

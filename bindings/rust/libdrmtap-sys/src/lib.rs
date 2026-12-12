@@ -212,6 +212,11 @@ extern "C" {
         dst: *mut c_void,
         len: usize,
     ) -> c_int;
+    /// Set the SDR diffuse white luminance (in nits) for HDR10 -> SDR tone-mapping
+    /// (`0` = default 203 nits, or `10..=10000`). Persists across frames; in split
+    /// capture, call on the converter context (`drmtap_convert_dmabuf` /
+    /// `drmtap_convert_packet`).
+    pub fn drmtap_set_sdr_white(ctx: *mut drmtap_ctx, nits: u32) -> c_int;
 
     // Cursor
     pub fn drmtap_get_cursor(ctx: *mut drmtap_ctx, cursor: *mut drmtap_cursor_info) -> c_int;
