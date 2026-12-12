@@ -623,7 +623,12 @@ static void *hdr_two_pass_thread(void *arg) {
     int ov_hi  = make_buf(a->ctrl, W, H, 0xffb4b4b4u, 0);
     uint8_t *out_cov = malloc((size_t)W * H * 4);
     uint8_t *out_pre = malloc((size_t)W * H * 4);
-    if (bg_blk < 0 || ov_cov < 0 || ov_pre < 0 || ov_hi < 0 || !out_cov || !out_pre) {
+    if (!out_cov || !out_pre) {
+        check(0, "HDR two-pass fixture: output buffer allocation failed");
+        goto done;
+    }
+    if (bg_blk < 0 || ov_cov < 0 || ov_pre < 0 || ov_hi < 0) {
+        printf("  SKIP: HDR two-pass udmabuf create failed\n");
         goto done;
     }
 
@@ -647,7 +652,7 @@ static void *hdr_two_pass_thread(void *arg) {
     h.fds[0] = bg_blk; h.fds[1] = ov_cov;
     h.layers[1].blend = DRMTAP_BLEND_COVERAGE;
     int rc = gpu_compose(tctx, &h, out_cov);
-    if (drmtap_gpu_egl_hdr_target_probed() < 0) {
+    if (rc == 0 && drmtap_gpu_egl_hdr_target_probed() < 0) {
         printf("  SKIP: GPU has no renderable FP16/RGB10_A2 target\n");
         goto done;
     }
