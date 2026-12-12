@@ -420,6 +420,8 @@ static int drmtap_deswizzle_impl(const void *src, void *dst,
 
 static float   g_pq_lut[DRMTAP_PQ_LUT_N];      /* 10-bit code -> luminance (nits) */
 static float   g_pq_lut16[DRMTAP_PQ_LUT16_N];  /* 16-bit code -> luminance (nits) */
+static float   g_hlg_lut[DRMTAP_PQ_LUT_N];     /* 10-bit HLG code -> scene light [0,1] */
+static float   g_hlg_lut16[DRMTAP_PQ_LUT16_N]; /* 16-bit HLG code -> scene light [0,1] */
 static uint8_t g_srgb_lut[DRMTAP_SRGB_LUT_N];  /* linear [0,1] -> 8-bit sRGB */
 static pthread_once_t g_hdr_once = PTHREAD_ONCE_INIT;
 
@@ -440,6 +442,13 @@ static double pq_eotf_nits(double e) {
     return 10000.0 * pow(num / den, 1.0 / m1);
 }
 
+/* BT.2100 HLG inverse OETF: normalized code [0,1] -> normalized scene light [0,1]. */
+static double hlg_inv_oetf(double e) {
+    const double a = 0.17883277, b = 0.28466892, c = 0.55991073;
+    if (e <= 0.0) return 0.0;
+    if (e <= 0.5) return e * e / 3.0;
+    return (exp((e - c) / a) + b) / 12.0;
+}
 /* sRGB OETF: linear [0,1] -> non-linear sRGB [0,1]. */
 static double srgb_oetf(double c) {
     if (c <= 0.0) return 0.0;
@@ -454,6 +463,12 @@ static void hdr_lut_init(void) {
     }
     for (int i = 0; i < DRMTAP_PQ_LUT16_N; i++) {
         g_pq_lut16[i] = (float)pq_eotf_nits((double)i / (DRMTAP_PQ_LUT16_N - 1));
+    }
+    for (int i = 0; i < DRMTAP_PQ_LUT_N; i++) {
+        g_hlg_lut[i] = (float)hlg_inv_oetf((double)i / (DRMTAP_PQ_LUT_N - 1));
+    }
+    for (int i = 0; i < DRMTAP_PQ_LUT16_N; i++) {
+        g_hlg_lut16[i] = (float)hlg_inv_oetf((double)i / (DRMTAP_PQ_LUT16_N - 1));
     }
     for (int i = 0; i < DRMTAP_SRGB_LUT_N; i++) {
         double s = srgb_oetf((double)i / (DRMTAP_SRGB_LUT_N - 1));
@@ -507,6 +522,15 @@ static void tonemap_rgb_linear(double r_lin, double g_lin, double b_lin,
     *b8 = to_srgb8(tonemap_softknee(b / sdr_white, peak_n));
 }
 
+/* BT.2100 HLG OOTF: scene light [0,1] -> display light in nits, for a display of
+ * nominal peak lw nits (system gamma 1.2 at 1000 nits). */
+static void hlg_ootf(double rs, double gs, double bs, double lw,
+                     double *r, double *g, double *b) {
+    double ys = 0.2627 * rs + 0.6780 * gs + 0.0593 * bs;
+    if (ys < 1e-6) ys = 1e-6;
+    double k = lw * pow(ys, 0.2 + 0.42 * log10(lw / 1000.0));
+    *r = k * rs; *g = k * gs; *b = k * bs;
+}
 /* Effective SDR reference white in nits (0 = DRMTAP_SDR_WHITE_DEFAULT). */
 static double hdr_sdr_white_nits(uint32_t sdr_white_nits) {
     return (double)(sdr_white_nits ? sdr_white_nits : DRMTAP_SDR_WHITE_DEFAULT);
@@ -537,7 +561,8 @@ static int drmtap_tonemap_hdr10_impl(const void *src, void *dst,
                          uint32_t width, uint32_t height,
                          uint32_t src_stride, uint32_t dst_stride,
                          uint32_t src_format, uint32_t max_nits,
-                         const uint16_t *gamma_lut, uint32_t sdr_white_nits);
+                         const uint16_t *gamma_lut, uint32_t sdr_white_nits,
+                         uint32_t eotf);
 /* Public entry: see drmtap_error_ensure (every error return leaves a message). */
 int drmtap_tonemap_hdr10(const void *src, void *dst,
                          uint32_t width, uint32_t height,
@@ -547,7 +572,7 @@ int drmtap_tonemap_hdr10(const void *src, void *dst,
     return drmtap_error_ensure(NULL, mark,
                                drmtap_tonemap_hdr10_impl(src, dst, width, height, src_stride,
                                                          dst_stride, src_format, max_nits,
-                                                         NULL, 0u),
+                                                         NULL, 0u, 2u),
                                "drmtap_tonemap_hdr10");
 }
 int drmtap_tonemap_hdr10_white(const void *src, void *dst,
@@ -563,7 +588,7 @@ int drmtap_tonemap_hdr10_white(const void *src, void *dst,
         r = -EINVAL;
     } else {
         r = drmtap_tonemap_hdr10_impl(src, dst, width, height, src_stride, dst_stride,
-                                      src_format, max_nits, NULL, sdr_white_nits);
+                                      src_format, max_nits, NULL, sdr_white_nits, 2u);
     }
     return drmtap_error_ensure(NULL, mark, r, "drmtap_tonemap_hdr10_white");
 }
@@ -575,13 +600,24 @@ int drmtap_tonemap_hdr10_lut(const void *src, void *dst,
                              uint32_t sdr_white_nits) {
     return drmtap_tonemap_hdr10_impl(src, dst, width, height, src_stride,
                                      dst_stride, src_format, max_nits,
-                                     gamma_lut, sdr_white_nits);
+                                     gamma_lut, sdr_white_nits, 2u);
+}
+int drmtap_tonemap_hdr_lut(const void *src, void *dst,
+                           uint32_t width, uint32_t height,
+                           uint32_t src_stride, uint32_t dst_stride,
+                           uint32_t src_format, uint32_t max_nits,
+                           const uint16_t *gamma_lut, uint32_t sdr_white_nits,
+                           uint32_t eotf) {
+    return drmtap_tonemap_hdr10_impl(src, dst, width, height, src_stride,
+                                     dst_stride, src_format, max_nits,
+                                     gamma_lut, sdr_white_nits, eotf);
 }
 static int drmtap_tonemap_hdr10_impl(const void *src, void *dst,
                          uint32_t width, uint32_t height,
                          uint32_t src_stride, uint32_t dst_stride,
                          uint32_t src_format, uint32_t max_nits,
-                         const uint16_t *gamma_lut, uint32_t sdr_white_nits) {
+                         const uint16_t *gamma_lut, uint32_t sdr_white_nits,
+                         uint32_t eotf) {
     if (!src || !dst || width == 0 || height == 0) {
         return -EINVAL;
     }
@@ -602,6 +638,13 @@ static int drmtap_tonemap_hdr10_impl(const void *src, void *dst,
     pthread_once(&g_hdr_once, hdr_lut_init);
     double sdr_white = hdr_sdr_white_nits(sdr_white_nits);
     double peak_n = hdr_peak_units(max_nits, sdr_white);
+    /* HLG: scene light through the BT.2100 OOTF for a display of max_nits (1000
+     * when unknown). The CRTC GAMMA_LUT is a PQ (KWin) thing and is not used. */
+    int hlg = (eotf == 3u /* DRMTAP_EOTF_HLG */);
+    double lw = max_nits ? (double)max_nits : 1000.0;
+    if (hlg) {
+        gamma_lut = NULL;
+    }
 
     for (uint32_t y = 0; y < height; y++) {
         const uint32_t *s = (const uint32_t *)
@@ -617,7 +660,11 @@ static int drmtap_tonemap_hdr10_impl(const void *src, void *dst,
             uint32_t cg = (pixel >> 10) & 0x3FF;
             uint32_t cb = is_bgr ? c_hi : c_lo;
             uint8_t r, g, b;
-            if (gamma_lut) {
+            if (hlg) {
+                double rl, gl, bl;
+                hlg_ootf(g_hlg_lut[cr], g_hlg_lut[cg], g_hlg_lut[cb], lw, &rl, &gl, &bl);
+                tonemap_rgb_linear(rl, gl, bl, sdr_white, peak_n, &r, &g, &b);
+            } else if (gamma_lut) {
                 tonemap_rgb_linear(g_pq_lut16[eval_gamma_lut16(gamma_lut, cr, 1023u, 0)],
                                    g_pq_lut16[eval_gamma_lut16(gamma_lut, cg, 1023u, 1)],
                                    g_pq_lut16[eval_gamma_lut16(gamma_lut, cb, 1023u, 2)],
@@ -658,7 +705,12 @@ int drmtap_convert_rgb16_lut(const void *src, void *dst,
         return -EINVAL;
     }
 
-    int hdr = (eotf == 2 /* DRMTAP_EOTF_PQ */);
+    int hlg = (eotf == 3u /* DRMTAP_EOTF_HLG */);
+    int hdr = (eotf == 2u /* DRMTAP_EOTF_PQ */) || hlg;
+    double lw = max_nits ? (double)max_nits : 1000.0;
+    if (hlg) {
+        gamma_lut = NULL;
+    }
     if (hdr) {
         pthread_once(&g_hdr_once, hdr_lut_init);
     }
@@ -684,10 +736,16 @@ int drmtap_convert_rgb16_lut(const void *src, void *dst,
                     cg = eval_gamma_lut16(gamma_lut, cg, 65535u, 1);
                     cb = eval_gamma_lut16(gamma_lut, cb, 65535u, 2);
                 }
-                tonemap_rgb_linear(g_pq_lut16[cr],
-                                   g_pq_lut16[cg],
-                                   g_pq_lut16[cb],
-                                   sdr_white, peak_n, &r8, &g8, &b8);
+                if (hlg) {
+                    double rl, gl, bl;
+                    hlg_ootf(g_hlg_lut16[cr], g_hlg_lut16[cg], g_hlg_lut16[cb], lw, &rl, &gl, &bl);
+                    tonemap_rgb_linear(rl, gl, bl, sdr_white, peak_n, &r8, &g8, &b8);
+                } else {
+                    tonemap_rgb_linear(g_pq_lut16[cr],
+                                       g_pq_lut16[cg],
+                                       g_pq_lut16[cb],
+                                       sdr_white, peak_n, &r8, &g8, &b8);
+                }
             } else {
                 /* Plain SDR 16-bit -> 8-bit (keep the high byte). */
                 r8 = (uint8_t)(cr >> 8);

@@ -508,6 +508,14 @@ int drmtap_tonemap_hdr10_lut(const void *src, void *dst,
                              uint32_t src_format, uint32_t max_nits,
                              const uint16_t *gamma_lut,
                              uint32_t sdr_white_nits);
+/* drmtap_tonemap_hdr10_lut() for a given transfer: DRMTAP_EOTF_PQ, or
+ * DRMTAP_EOTF_HLG (BT.2100 OOTF for a max_nits display, gamma_lut unused). */
+int drmtap_tonemap_hdr_lut(const void *src, void *dst,
+                           uint32_t width, uint32_t height,
+                           uint32_t src_stride, uint32_t dst_stride,
+                           uint32_t src_format, uint32_t max_nits,
+                           const uint16_t *gamma_lut, uint32_t sdr_white_nits,
+                           uint32_t eotf);
 int drmtap_convert_rgb16_lut(const void *src, void *dst,
                              uint32_t width, uint32_t height,
                              uint32_t src_stride, uint32_t dst_stride,

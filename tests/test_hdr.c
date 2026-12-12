@@ -254,6 +254,31 @@ static void test_gamma_lut(void) {
            r30, g30, b30, r16, g16, b16);
 }
 
+/* HLG (BT.2100): grey codes through the inverse OETF and the OOTF for a 1000-nit
+ * display. Code 0.75 is the BT.2408 reference white (~203 nits, ~244 like PQ
+ * reference white), code 0.5 is ~51 nits (~137), and a 400-nit display maps
+ * code 0.75 lower (~187). Values from the BT.2100 formulas, computed apart. */
+static void test_hlg(void) {
+    uint32_t p767 = (767u << 20) | (767u << 10) | 767u, p512 = (512u << 20) | (512u << 10) | 512u;
+    uint32_t o767 = 0, o512 = 0, o400 = 0, opq = 0;
+    TEST_ASSERT(drmtap_tonemap_hdr_lut(&p767, &o767, 1, 1, 4, 4, 0x30335258u, 1000, NULL, 0u, 3u) == 0);
+    TEST_ASSERT(drmtap_tonemap_hdr_lut(&p512, &o512, 1, 1, 4, 4, 0x30335258u, 1000, NULL, 0u, 3u) == 0);
+    TEST_ASSERT(drmtap_tonemap_hdr_lut(&p767, &o400, 1, 1, 4, 4, 0x30335258u, 400, NULL, 0u, 3u) == 0);
+    TEST_ASSERT(drmtap_tonemap_hdr_lut(&p767, &opq, 1, 1, 4, 4, 0x30335258u, 1000, NULL, 0u, 2u) == 0);
+    int r767 = (int)((o767 >> 16) & 0xFF), r512 = (int)((o512 >> 16) & 0xFF);
+    int r400 = (int)((o400 >> 16) & 0xFF), g767 = (int)((o767 >> 8) & 0xFF);
+    TEST_ASSERT(r767 >= 242 && r767 <= 246 && g767 == r767);
+    TEST_ASSERT(r512 >= 135 && r512 <= 139);
+    TEST_ASSERT(r400 >= 185 && r400 <= 189);
+    TEST_ASSERT(opq != o767);   /* the same code read as PQ is another colour */
+    uint16_t q[4] = { 49151, 49151, 49151, 65535 };
+    uint32_t o16 = 0;
+    TEST_ASSERT(drmtap_convert_rgb16_lut(q, &o16, 1, 1, 8, 4, 0, 3u, 1000, NULL, 0u) == 0);
+    int r16 = (int)((o16 >> 16) & 0xFF);
+    TEST_ASSERT(r16 >= 242 && r16 <= 246);
+    printf("  PASS: HLG grey 0.75 -> %d, 0.5 -> %d, 0.75 at 400 nits -> %d, 16-bit 0.75 -> %d\n",
+           r767, r512, r400, r16);
+}
 static void test_sdr_white(void) {
     /* A 100-nit SDR white pixel maps to ~186 under the default 203-nit
      * reference, and lifts to ~244 when normalized to sdr_white = 100 nits. */
@@ -313,6 +338,7 @@ int main(void) {
     test_rgb16();
     test_gamma_lut();
     test_sdr_white();
+    test_hlg();
     test_unsupported();
     printf("All HDR tests passed!\n");
     return 0;

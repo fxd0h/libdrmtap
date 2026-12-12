@@ -468,6 +468,8 @@ static const char *vertex_shader_src =
  * + highlight soft-knee + sRGB OETF, used by the single-plane convert shader,
  * the single-pass compose fallback, and the two-pass HDR post-blend shader. */
 #define GLSL_HDR_TONEMAP_HELPERS \
+    "uniform int u_transfer;\n" \
+    "uniform float u_hlg_lw;\n" \
     "vec3 sample_lut_at(float idx) {\n" \
     "    float u = (idx + 0.5) / 64.0;\n" \
     "    vec3 hi = texture2D(u_lut, vec2(u, 0.25)).rgb;\n" \
@@ -495,6 +497,17 @@ static const char *vertex_shader_src =
     "    float den = max(c2 - c3 * ep, 1e-6);\n" \
     "    return 10000.0 * pow(num / den, 1.0 / m1);\n" \
     "}\n" \
+    "float hlg_inv_oetf(float e) {\n" \
+    "    e = max(e, 0.0);\n" \
+    "    if (e <= 0.5) return e * e / 3.0;\n" \
+    "    return (exp((e - 0.55991073) / 0.17883277) + 0.28466892) / 12.0;\n" \
+    "}\n" \
+    "vec3 hlg_to_nits(vec3 c) {\n" \
+    "    vec3 s = vec3(hlg_inv_oetf(c.r), hlg_inv_oetf(c.g), hlg_inv_oetf(c.b));\n" \
+    "    float ys = max(dot(s, vec3(0.2627, 0.6780, 0.0593)), 1e-6);\n" \
+    "    float gam = 1.2 + 0.42 * log(u_hlg_lw / 1000.0) / log(10.0);\n" \
+    "    return u_hlg_lw * pow(ys, gam - 1.0) * s;\n" \
+    "}\n" \
     "float knee_curve(float x, float p) {\n" \
     "    float knee = 0.9;\n" \
     "    if (x <= knee) return x;\n" \
@@ -510,9 +523,10 @@ static const char *vertex_shader_src =
     "}\n" \
     "vec3 hdr_tonemap(vec3 c) {\n" \
     "    vec3 pq = (u_has_lut == 1) ? apply_gamma_lut(c) : c;\n" \
-    "    float R = pq_eotf(pq.r);\n" \
-    "    float G = pq_eotf(pq.g);\n" \
-    "    float B = pq_eotf(pq.b);\n" \
+    "    vec3 hlg = (u_transfer == 1) ? hlg_to_nits(c) : vec3(0.0);\n" \
+    "    float R = (u_transfer == 1) ? hlg.r : pq_eotf(pq.r);\n" \
+    "    float G = (u_transfer == 1) ? hlg.g : pq_eotf(pq.g);\n" \
+    "    float B = (u_transfer == 1) ? hlg.b : pq_eotf(pq.b);\n" \
     "    float r =  1.660491 * R - 0.587641 * G - 0.072850 * B;\n" \
     "    float g = -0.124550 * R + 1.132900 * G - 0.008349 * B;\n" \
     "    float b = -0.018151 * R - 0.100579 * G + 1.118730 * B;\n" \
@@ -1428,6 +1442,9 @@ static void set_hdr_tonemap_uniforms(GLuint prog, const drmtap_ctx *ctx) {
     glUniform1f(glGetUniformLocation(prog, "u_sdr_white"), sdr_w);
     glUniform1f(glGetUniformLocation(prog, "u_peak_n"),
                 (float)((double)mn / (double)sdr_w));
+    glUniform1i(glGetUniformLocation(prog, "u_transfer"),
+                ctx->cur_hdr_eotf == DRMTAP_EOTF_HLG ? 1 : 0);
+    glUniform1f(glGetUniformLocation(prog, "u_hlg_lw"), (float)mn);
 }
 
 /**
@@ -1662,7 +1679,8 @@ static int egl_convert_impl(drmtap_ctx *ctx,
         }
     }
 
-    int hdr_on = (ctx->cur_hdr_eotf == DRMTAP_EOTF_PQ) ? 1 : 0;
+    int hdr_on = (ctx->cur_hdr_eotf == DRMTAP_EOTF_PQ ||
+                  ctx->cur_hdr_eotf == DRMTAP_EOTF_HLG) ? 1 : 0;
 
     /* Ensure output texture */
     ensure_linear_texture(&state, width, height);
@@ -2321,7 +2339,8 @@ static int egl_compose_impl(drmtap_ctx *ctx, const drmtap_layer_set *set,
         goto cleanup;
     }
 
-    int hdr_on = (ctx->cur_hdr_eotf == DRMTAP_EOTF_PQ) ? 1 : 0;
+    int hdr_on = (ctx->cur_hdr_eotf == DRMTAP_EOTF_PQ ||
+                  ctx->cur_hdr_eotf == DRMTAP_EOTF_HLG) ? 1 : 0;
     int two_pass = 0;
     if (hdr_on && !state.hdr_test_single_pass) {
         if (state.hdr_tex_retry_frames > 0) {
