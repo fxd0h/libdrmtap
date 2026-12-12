@@ -1072,6 +1072,61 @@ static void test_convert_packet(void) {
             if (yfd >= 0) close(yfd);
             if (cfd >= 0) close(cfd);
         }
+        /* One P010 layer (10-bit YUV 4:2:0, BT.2020, limited range): mid grey, luma
+         * code 502 and neutral chroma 512, in one fd. The GPU decodes it to ~0.494:
+         * ~126 on an SDR screen, and on a PQ screen at 418 nits that is ~87 nits, ~175
+         * after the tone map (an RGB grey of the same code gives the same). Whole
+         * CRTC (the buffer path) and placed (composed). The YUV decode leaves the
+         * channels one code apart (126,127,126), and PQ steepens that about six times. */
+        {
+            enum { PW = 32, PH = 16 };
+            size_t ybytes = (size_t)PW * PH * 2, uvbytes = (size_t)PW * (PH / 2) * 2;
+            uint8_t *pb = malloc(4096);
+            if (pb) {
+                memset(pb, 0, 4096);
+                uint16_t *yy = (uint16_t *)pb, *uv = (uint16_t *)(pb + ybytes);
+                for (size_t i = 0; i < (size_t)PW * PH; i++) yy[i] = (uint16_t)(502u << 6);
+                for (size_t i = 0; i < uvbytes / 2; i++) uv[i] = (uint16_t)(512u << 6);
+                int pfd = drmtap_udmabuf_wrap(ctrl, pb, 4096);
+                free(pb);
+                if (pfd >= 0) {
+                    for (int hdr = 0; hdr < 2; hdr++) {
+                        for (int placed = 0; placed < 2; placed++) {
+                            drmtap_layer_set n;
+                            memset(&n, 0, sizeof(n));
+                            n.crtc_w = placed ? W : PW; n.crtc_h = placed ? H : PH;
+                            n.count = 1; n.lit = 1; n.nfds = 1; n.fds[0] = pfd;
+                            n.hdr_eotf = hdr ? DRMTAP_EOTF_PQ : 0; n.hdr_max_nits = hdr ? 418 : 0;
+                            n.layers[0] = mk_layer(12, PW, PH, placed ? 16 : 0, placed ? 8 : 0, PW, PH, 0);
+                            n.layers[0].fb_id = 4100 + hdr * 2 + placed;
+                            n.layers[0].format = 0x30313050u;   /* P010 */
+                            n.layers[0].num_planes = 2;
+                            n.layers[0].pitches[0] = PW * 2;
+                            n.layers[0].pitches[1] = PW * 2;
+                            n.layers[0].offsets[1] = (uint32_t)ybytes;
+                            n.layers[0].fd_index[1] = 0;
+                            n.layers[0].color_encoding = DRMTAP_YCBCR_BT2020;
+                            n.layers[0].color_range = DRMTAP_RANGE_LIMITED;
+                            n.layers[0].flags = DRMTAP_LAYER_FLAG_PRIMARY;
+                            static uint8_t pout[W * H * 4];
+                            memset(pout, 0, sizeof(pout));
+                            r = convert(ctx, &n, &f, pout, sizeof(pout));
+                            uint32_t cx = placed ? 16 + PW / 2 : PW / 2, cy = placed ? 8 + PH / 2 : PH / 2;
+                            const uint8_t *px = pout + ((size_t)cy * f.width + cx) * 4;
+                            int lo = hdr ? 167 : 120, hi = hdr ? 186 : 132;
+                            int spread = abs((int)px[2] - (int)px[1]) + abs((int)px[1] - (int)px[0]);
+                            check(r == 0 && px[2] >= lo && px[2] <= hi && px[1] >= lo && px[1] <= hi &&
+                                  px[0] >= lo && px[0] <= hi && spread <= (hdr ? 16 : 4),
+                                  hdr ? (placed ? "P010 placed on a PQ screen: decoded and tone-mapped grey (~175)"
+                                                : "P010 on a PQ screen: decoded and tone-mapped grey (~175)")
+                                      : (placed ? "P010 placed on an SDR screen: grey (~126)"
+                                                : "P010 on an SDR screen: grey (~126)"));
+                        }
+                    }
+                    close(pfd);
+                }
+            }
+        }
         /* One layer larger than the CRTC, hanging off the left edge, not scaled: it
          * covers the screen but is not the screen, so it is composed to W x H (0.6.1;
          * 0.6.0 returned the whole W+16 buffer). */
