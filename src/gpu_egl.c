@@ -116,6 +116,7 @@
     X(glGetError) \
     X(glGetProgramiv) \
     X(glGetShaderiv) \
+    X(glGetString) \
     X(glGetUniformLocation) \
     X(glLinkProgram) \
     X(glReadPixels) \
@@ -235,6 +236,7 @@ static int load_gl_libraries(void) {
 #define glGetError pfn_glGetError
 #define glGetProgramiv pfn_glGetProgramiv
 #define glGetShaderiv pfn_glGetShaderiv
+#define glGetString pfn_glGetString
 #define glGetUniformLocation pfn_glGetUniformLocation
 #define glLinkProgram pfn_glLinkProgram
 #define glReadPixels pfn_glReadPixels
@@ -315,6 +317,21 @@ typedef struct {
 #define GL_RGBA32UI 0x8D70
 #define GL_RGBA_INTEGER 0x8D99
 #endif
+#ifndef GL_RGBA16F
+#define GL_RGBA16F 0x881A
+#endif
+#ifndef GL_HALF_FLOAT
+#define GL_HALF_FLOAT 0x140B
+#endif
+#ifndef GL_HALF_FLOAT_OES
+#define GL_HALF_FLOAT_OES 0x8D61
+#endif
+#ifndef GL_RGB10_A2
+#define GL_RGB10_A2 0x8059
+#endif
+#ifndef GL_UNSIGNED_INT_2_10_10_10_REV
+#define GL_UNSIGNED_INT_2_10_10_10_REV 0x8368
+#endif
 typedef struct {
     int on;                     /* set up and still trusted */
     int es3;                    /* the ES 3 context was created */
@@ -330,17 +347,29 @@ typedef struct {
     void *out;
     unsigned gen;               /* ctx->out_gen after our last write */
 } egl_hash_t;
+#define DRMTAP_HDR_RETRY_FRAMES 120u
+
 /* Per-thread EGL context and GL resources */
 typedef struct {
     EGLDisplay display;        /* the display of `device_path`'s device */
     char device_path[256];     /* DRM device this thread's GL state belongs to */
     EGLContext context;
+    int gles_es3;              /* 1 when GL_VERSION reports OpenGL ES >= 3 */
     GLuint program;
     GLuint compose_program;    /* the layer shader, built on the first composed frame */
+    GLuint hdr_post_program;   /* 2D-texture CRTC LUT + PQ -> SDR pass after HDR blend */
     GLuint fbo;
     GLuint linear_texture;
     uint32_t tex_width;
     uint32_t tex_height;
+    GLuint hdr_compose_texture;  /* high-bit-depth FBO for pre-CRTC HDR plane blending */
+    uint32_t hdr_tex_width;
+    uint32_t hdr_tex_height;
+    uint32_t hdr_tex_retry_frames; /* backoff frames before retrying after a failure */
+    uint32_t hdr_tex_fail_w;       /* dimensions of last failed probe/pass (resize retries) */
+    uint32_t hdr_tex_fail_h;
+    int hdr_tex_logged_fallback;   /* said once per failure streak */
+    int hdr_target_probed;         /* 0 = unprobed, 1 = supported, -1 = unsupported */
     GLuint lut_texture;        /* 64x2 RGBA8 (row0=hi, row1=lo) for 16-bit CRTC GAMMA_LUT */
     uint8_t lut_uploaded;
     uint16_t uploaded_lut[DRMTAP_GAMMA_LUT_N * 3];
@@ -434,6 +463,63 @@ static const char *vertex_shader_src =
     "    v_texcoord = in_texcoord;\n"
     "}\n";
 
+/* Shared GLSL helpers for CRTC GAMMA_LUT + PQ EOTF + BT.2020->BT.709 gamut
+ * + highlight soft-knee + sRGB OETF, used by the single-plane convert shader,
+ * the single-pass compose fallback, and the two-pass HDR post-blend shader. */
+#define GLSL_HDR_TONEMAP_HELPERS \
+    "vec3 sample_lut_at(float idx) {\n" \
+    "    float u = (idx + 0.5) / 64.0;\n" \
+    "    vec3 hi = texture2D(u_lut, vec2(u, 0.25)).rgb;\n" \
+    "    vec3 lo = texture2D(u_lut, vec2(u, 0.75)).rgb;\n" \
+    "    return (hi * 65280.0 + lo * 255.0) / 65535.0;\n" \
+    "}\n" \
+    "vec3 apply_gamma_lut(vec3 c) {\n" \
+    "    vec3 p = clamp(c, 0.0, 1.0) * 63.0;\n" \
+    "    vec3 i0 = floor(p);\n" \
+    "    vec3 i1 = min(i0 + 1.0, 63.0);\n" \
+    "    vec3 f = p - i0;\n" \
+    "    return vec3(\n" \
+    "        mix(sample_lut_at(i0.r).r, sample_lut_at(i1.r).r, f.r),\n" \
+    "        mix(sample_lut_at(i0.g).g, sample_lut_at(i1.g).g, f.g),\n" \
+    "        mix(sample_lut_at(i0.b).b, sample_lut_at(i1.b).b, f.b));\n" \
+    "}\n" \
+    "float pq_eotf(float e) {\n" \
+    "    float m1 = 0.1593017578125;\n" \
+    "    float m2 = 78.84375;\n" \
+    "    float c1 = 0.8359375;\n" \
+    "    float c2 = 18.8515625;\n" \
+    "    float c3 = 18.6875;\n" \
+    "    float ep = pow(max(e, 0.0), 1.0 / m2);\n" \
+    "    float num = max(ep - c1, 0.0);\n" \
+    "    float den = max(c2 - c3 * ep, 1e-6);\n" \
+    "    return 10000.0 * pow(num / den, 1.0 / m1);\n" \
+    "}\n" \
+    "float knee_curve(float x, float p) {\n" \
+    "    float knee = 0.9;\n" \
+    "    if (x <= knee) return x;\n" \
+    "    float pk = max(p, knee + 0.5);\n" \
+    "    if (x >= pk) return 1.0;\n" \
+    "    float t = (x - knee) / (pk - knee);\n" \
+    "    return knee + (1.0 - knee) * (t * (2.0 - t));\n" \
+    "}\n" \
+    "float srgb_oetf(float c) {\n" \
+    "    c = clamp(c, 0.0, 1.0);\n" \
+    "    if (c <= 0.0031308) return 12.92 * c;\n" \
+    "    return 1.055 * pow(c, 1.0 / 2.4) - 0.055;\n" \
+    "}\n" \
+    "vec3 hdr_tonemap(vec3 c) {\n" \
+    "    vec3 pq = (u_has_lut == 1) ? apply_gamma_lut(c) : c;\n" \
+    "    float R = pq_eotf(pq.r);\n" \
+    "    float G = pq_eotf(pq.g);\n" \
+    "    float B = pq_eotf(pq.b);\n" \
+    "    float r =  1.660491 * R - 0.587641 * G - 0.072850 * B;\n" \
+    "    float g = -0.124550 * R + 1.132900 * G - 0.008349 * B;\n" \
+    "    float b = -0.018151 * R - 0.100579 * G + 1.118730 * B;\n" \
+    "    return vec3(srgb_oetf(knee_curve(max(r, 0.0) / u_sdr_white, u_peak_n)),\n" \
+    "                srgb_oetf(knee_curve(max(g, 0.0) / u_sdr_white, u_peak_n)),\n" \
+    "                srgb_oetf(knee_curve(max(b, 0.0) / u_sdr_white, u_peak_n)));\n" \
+    "}\n"
+
 /* The fragment shader samples the external (DRM) texture and outputs BGRA. When
  * the scanout is HDR10 (u_hdr == 1) it additionally tone-maps the PQ/BT.2020
  * sample to SDR/BT.709 8-bit — the same pipeline as the CPU path in
@@ -450,63 +536,11 @@ static const char *fragment_shader_src =
     "uniform float u_peak_n;\n"
     "uniform float u_sdr_white;\n"
     "varying vec2 v_texcoord;\n"
-    "vec3 sample_lut_at(float idx) {\n"
-    "    float u = (idx + 0.5) / 64.0;\n"
-    "    vec3 hi = texture2D(u_lut, vec2(u, 0.25)).rgb;\n"
-    "    vec3 lo = texture2D(u_lut, vec2(u, 0.75)).rgb;\n"
-    "    return (hi * 65280.0 + lo * 255.0) / 65535.0;\n"
-    "}\n"
-    "vec3 apply_gamma_lut(vec3 c) {\n"
-    "    vec3 p = clamp(c, 0.0, 1.0) * 63.0;\n"
-    "    vec3 i0 = floor(p);\n"
-    "    vec3 i1 = min(i0 + 1.0, 63.0);\n"
-    "    vec3 f = p - i0;\n"
-    "    return vec3(\n"
-    "        mix(sample_lut_at(i0.r).r, sample_lut_at(i1.r).r, f.r),\n"
-    "        mix(sample_lut_at(i0.g).g, sample_lut_at(i1.g).g, f.g),\n"
-    "        mix(sample_lut_at(i0.b).b, sample_lut_at(i1.b).b, f.b));\n"
-    "}\n"
-    "float pq_eotf(float e) {\n"
-    "    float m1 = 0.1593017578125;\n"
-    "    float m2 = 78.84375;\n"
-    "    float c1 = 0.8359375;\n"
-    "    float c2 = 18.8515625;\n"
-    "    float c3 = 18.6875;\n"
-    "    float ep = pow(max(e, 0.0), 1.0 / m2);\n"
-    "    float num = max(ep - c1, 0.0);\n"
-    "    float den = max(c2 - c3 * ep, 1e-6);\n"
-    "    return 10000.0 * pow(num / den, 1.0 / m1);\n"
-    "}\n"
-    "float knee_curve(float x, float p) {\n"
-    "    float knee = 0.9;\n"
-    "    if (x <= knee) return x;\n"
-    "    float pk = max(p, knee + 0.5);\n"
-    "    if (x >= pk) return 1.0;\n"
-    "    float t = (x - knee) / (pk - knee);\n"
-    "    return knee + (1.0 - knee) * (t * (2.0 - t));\n"
-    "}\n"
-    "float srgb_oetf(float c) {\n"
-    "    c = clamp(c, 0.0, 1.0);\n"
-    "    if (c <= 0.0031308) return 12.92 * c;\n"
-    "    return 1.055 * pow(c, 1.0 / 2.4) - 0.055;\n"
-    "}\n"
+    GLSL_HDR_TONEMAP_HELPERS
     "void main() {\n"
     "    vec4 c = texture2D(image, v_texcoord);\n"
-    "    if (u_hdr == 1) {\n"
-    "        vec3 pq = (u_has_lut == 1) ? apply_gamma_lut(c.rgb) : c.rgb;\n"
-    "        float R = pq_eotf(pq.r);\n"
-    "        float G = pq_eotf(pq.g);\n"
-    "        float B = pq_eotf(pq.b);\n"
-    "        float r =  1.660491 * R - 0.587641 * G - 0.072850 * B;\n"
-    "        float g = -0.124550 * R + 1.132900 * G - 0.008349 * B;\n"
-    "        float b = -0.018151 * R - 0.100579 * G + 1.118730 * B;\n"
-    "        r = srgb_oetf(knee_curve(max(r, 0.0) / u_sdr_white, u_peak_n));\n"
-    "        g = srgb_oetf(knee_curve(max(g, 0.0) / u_sdr_white, u_peak_n));\n"
-    "        b = srgb_oetf(knee_curve(max(b, 0.0) / u_sdr_white, u_peak_n));\n"
-    "        gl_FragColor = vec4(b, g, r, c.a);\n"
-    "    } else {\n"
-    "        gl_FragColor = vec4(c.b, c.g, c.r, c.a);\n"
-    "    }\n"
+    "    vec3 rgb = (u_hdr == 1) ? hdr_tonemap(c.rgb) : c.rgb;\n"
+    "    gl_FragColor = vec4(rgb.b, rgb.g, rgb.r, c.a);\n"
     "}\n";
 
 /* ========================================================================= */
@@ -884,6 +918,15 @@ static int egl_init(drmtap_ctx *ctx, egl_state_t *state) {
     eglMakeCurrent(state->display, EGL_NO_SURFACE, EGL_NO_SURFACE,
                    state->context);
 
+    state->gles_es3 = 0;
+    const char *gl_ver = (const char *)glGetString(GL_VERSION);
+    if (gl_ver) {
+        const char *es = strstr(gl_ver, "OpenGL ES ");
+        if (es && es[10] >= '3' && es[10] <= '9') {
+            state->gles_es3 = 1;
+        }
+    }
+
     /* Create shader program */
     state->program = create_program(vertex_shader_src, fragment_shader_src);
     if (state->program == 0) {
@@ -951,6 +994,9 @@ static void egl_cleanup(egl_state_t *st) {
     if (st->linear_texture) {
         glDeleteTextures(1, &st->linear_texture);
     }
+    if (st->hdr_compose_texture) {
+        glDeleteTextures(1, &st->hdr_compose_texture);
+    }
     if (st->lut_texture) {
         glDeleteTextures(1, &st->lut_texture);
     }
@@ -963,6 +1009,9 @@ static void egl_cleanup(egl_state_t *st) {
     if (st->compose_program) {
         glDeleteProgram(st->compose_program);
     }
+    if (st->hdr_post_program) {
+        glDeleteProgram(st->hdr_post_program);
+    }
     /* Release the context from this thread before destroying it. MUST NOT
      * eglTerminate(st->display): that display is shared by every capture thread
      * using the same DRM device; terminating it invalidates those threads' live
@@ -972,10 +1021,20 @@ static void egl_cleanup(egl_state_t *st) {
     eglDestroyContext(st->display, st->context);
     st->context = EGL_NO_CONTEXT;
     st->device_path[0] = '\0';
+    st->gles_es3 = 0;
     st->program = 0;
     st->compose_program = 0;
+    st->hdr_post_program = 0;
     st->fbo = 0;
     st->linear_texture = 0;
+    st->hdr_compose_texture = 0;
+    st->hdr_tex_width = 0;
+    st->hdr_tex_height = 0;
+    st->hdr_tex_retry_frames = 0;
+    st->hdr_tex_fail_w = 0;
+    st->hdr_tex_fail_h = 0;
+    st->hdr_tex_logged_fallback = 0;
+    st->hdr_target_probed = 0;
     st->lut_texture = 0;
     st->lut_uploaded = 0;
     st->tex_width = 0;
@@ -991,6 +1050,9 @@ void drmtap_gpu_egl_thread_cleanup(void) {
 }
 int drmtap_gpu_egl_skip_active(void) {
     return state.hash.es3;
+}
+int drmtap_gpu_egl_hdr_target_probed(void) {
+    return state.hdr_target_probed;
 }
 
 /* Ensure the linear output texture matches the capture dimensions */
@@ -1758,8 +1820,10 @@ cleanup:
  *   Pre-multiplied: out = pa * C + (1 - pa * A) * dst
  *   Coverage:       out = pa * A * C + (1 - pa * A) * dst
  * HDR: the connector's PQ state applies to every layer (the kernel has no
- * per-plane colour pipeline here); the tone map runs on the sampled colour before
- * the blend.
+ * per-plane colour pipeline here). On drivers with a renderable high-bit-depth
+ * FBO, layers blend in their pre-CRTC encoding first and CRTC GAMMA_LUT + PQ
+ * tone-mapping run once in Pass 2; otherwise we fall back to per-layer
+ * tone-mapping in this shader.
  */
 static const char *compose_fs_src =
     "#version 100\n"
@@ -1774,61 +1838,10 @@ static const char *compose_fs_src =
     "uniform float u_alpha;\n"
     "uniform int u_blend;\n"
     "varying vec2 v_texcoord;\n"
-    "vec3 sample_lut_at(float idx) {\n"
-    "    float u = (idx + 0.5) / 64.0;\n"
-    "    vec3 hi = texture2D(u_lut, vec2(u, 0.25)).rgb;\n"
-    "    vec3 lo = texture2D(u_lut, vec2(u, 0.75)).rgb;\n"
-    "    return (hi * 65280.0 + lo * 255.0) / 65535.0;\n"
-    "}\n"
-    "vec3 apply_gamma_lut(vec3 c) {\n"
-    "    vec3 p = clamp(c, 0.0, 1.0) * 63.0;\n"
-    "    vec3 i0 = floor(p);\n"
-    "    vec3 i1 = min(i0 + 1.0, 63.0);\n"
-    "    vec3 f = p - i0;\n"
-    "    return vec3(\n"
-    "        mix(sample_lut_at(i0.r).r, sample_lut_at(i1.r).r, f.r),\n"
-    "        mix(sample_lut_at(i0.g).g, sample_lut_at(i1.g).g, f.g),\n"
-    "        mix(sample_lut_at(i0.b).b, sample_lut_at(i1.b).b, f.b));\n"
-    "}\n"
-    "float pq_eotf(float e) {\n"
-    "    float m1 = 0.1593017578125;\n"
-    "    float m2 = 78.84375;\n"
-    "    float c1 = 0.8359375;\n"
-    "    float c2 = 18.8515625;\n"
-    "    float c3 = 18.6875;\n"
-    "    float ep = pow(max(e, 0.0), 1.0 / m2);\n"
-    "    float num = max(ep - c1, 0.0);\n"
-    "    float den = max(c2 - c3 * ep, 1e-6);\n"
-    "    return 10000.0 * pow(num / den, 1.0 / m1);\n"
-    "}\n"
-    "float knee_curve(float x, float p) {\n"
-    "    float knee = 0.9;\n"
-    "    if (x <= knee) return x;\n"
-    "    float pk = max(p, knee + 0.5);\n"
-    "    if (x >= pk) return 1.0;\n"
-    "    float t = (x - knee) / (pk - knee);\n"
-    "    return knee + (1.0 - knee) * (t * (2.0 - t));\n"
-    "}\n"
-    "float srgb_oetf(float c) {\n"
-    "    c = clamp(c, 0.0, 1.0);\n"
-    "    if (c <= 0.0031308) return 12.92 * c;\n"
-    "    return 1.055 * pow(c, 1.0 / 2.4) - 0.055;\n"
-    "}\n"
+    GLSL_HDR_TONEMAP_HELPERS
     "void main() {\n"
     "    vec4 c = texture2D(image, v_texcoord);\n"
-    "    vec3 rgb = c.rgb;\n"
-    "    if (u_hdr == 1) {\n"
-    "        vec3 pq = (u_has_lut == 1) ? apply_gamma_lut(c.rgb) : c.rgb;\n"
-    "        float R = pq_eotf(pq.r);\n"
-    "        float G = pq_eotf(pq.g);\n"
-    "        float B = pq_eotf(pq.b);\n"
-    "        float r =  1.660491 * R - 0.587641 * G - 0.072850 * B;\n"
-    "        float g = -0.124550 * R + 1.132900 * G - 0.008349 * B;\n"
-    "        float b = -0.018151 * R - 0.100579 * G + 1.118730 * B;\n"
-    "        rgb = vec3(srgb_oetf(knee_curve(max(r, 0.0) / u_sdr_white, u_peak_n)),\n"
-    "                   srgb_oetf(knee_curve(max(g, 0.0) / u_sdr_white, u_peak_n)),\n"
-    "                   srgb_oetf(knee_curve(max(b, 0.0) / u_sdr_white, u_peak_n)));\n"
-    "    }\n"
+    "    vec3 rgb = (u_hdr == 1) ? hdr_tonemap(c.rgb) : c.rgb;\n"
     "    float a;\n"
     "    if (u_blend == 2) {\n"
     "        a = u_alpha;\n"
@@ -1842,6 +1855,127 @@ static const char *compose_fs_src =
     "    }\n"
     "    gl_FragColor = vec4(rgb.b, rgb.g, rgb.r, a);\n"
     "}\n";
+
+/* Pass 2 for HDR multi-plane composition (#78): Pass 1 blended all layers in
+ * pre-CRTC encoding (swizzled BGRA, like normal compose) into a high-bit-depth
+ * FBO. Read back as RGB (.bgr), apply CRTC GAMMA_LUT + PQ EOTF + tone-mapping
+ * once, and write BGRA into linear_texture. */
+static const char *hdr_post_fs_src =
+    "#version 100\n"
+    "precision highp float;\n"
+    "uniform highp sampler2D image;\n"
+    "uniform highp sampler2D u_lut;\n"
+    "uniform int u_has_lut;\n"
+    "uniform float u_peak_n;\n"
+    "uniform float u_sdr_white;\n"
+    "varying vec2 v_texcoord;\n"
+    GLSL_HDR_TONEMAP_HELPERS
+    "void main() {\n"
+    "    vec3 rgb = hdr_tonemap(texture2D(image, v_texcoord).bgr);\n"
+    "    gl_FragColor = vec4(rgb.b, rgb.g, rgb.r, 1.0);\n"
+    "}\n";
+
+/* Release the two-pass HDR target and back off for DRMTAP_HDR_RETRY_FRAMES (or
+ * until the target dimensions change) after a probe or pass failure. */
+static void hdr_two_pass_backoff(const drmtap_ctx *ctx, egl_state_t *st,
+                                 uint32_t w, uint32_t h,
+                                 const char *stage, GLenum err) {
+    while (glGetError() != GL_NO_ERROR) {}
+    glBindFramebuffer(GL_FRAMEBUFFER, st->fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                           st->linear_texture, 0);
+    if (st->hdr_compose_texture) {
+        glDeleteTextures(1, &st->hdr_compose_texture);
+        st->hdr_compose_texture = 0;
+    }
+    st->hdr_tex_width = 0;
+    st->hdr_tex_height = 0;
+    st->hdr_tex_retry_frames = DRMTAP_HDR_RETRY_FRAMES;
+    st->hdr_tex_fail_w = w;
+    st->hdr_tex_fail_h = h;
+    if (!st->hdr_tex_logged_fallback) {
+        st->hdr_tex_logged_fallback = 1;
+        if (err != GL_NO_ERROR) {
+            drmtap_debug_log(ctx, "EGL: HDR two-pass %s failed (0x%x); falling back to "
+                             "single-pass per-layer conversion", stage, err);
+        } else {
+            drmtap_debug_log(ctx, "EGL: HDR two-pass %s unavailable; falling back to "
+                             "single-pass per-layer conversion", stage);
+        }
+    }
+}
+
+/* Allocate (or resize) a high-bit-depth FBO texture for pre-CRTC HDR plane
+ * blending: avoids quantizing 10/16-bit HDR to 8-bit before GAMMA_LUT/PQ EOTF.
+ * Caller guarantees the GL error queue is clean on entry. Returns 1 when ready,
+ * 0 when no renderable target could be allocated (caller falls back). */
+static int ensure_hdr_compose_texture(const drmtap_ctx *ctx, egl_state_t *st,
+                                      uint32_t w, uint32_t h) {
+    if (st->hdr_compose_texture && st->hdr_tex_width == w && st->hdr_tex_height == h) {
+        return 1;
+    }
+    if (st->hdr_compose_texture) {
+        glDeleteTextures(1, &st->hdr_compose_texture);
+        st->hdr_compose_texture = 0;
+        st->hdr_tex_width = 0;
+        st->hdr_tex_height = 0;
+    }
+
+    static const struct {
+        GLint internal_fmt;
+        GLenum fmt;
+        GLenum type;
+        int need_es3;
+        const char *name;
+    } cands[] = {
+        { GL_RGBA16F,  GL_RGBA, GL_HALF_FLOAT,                  1, "RGBA16F" },
+        { GL_RGB10_A2, GL_RGBA, GL_UNSIGNED_INT_2_10_10_10_REV, 1, "RGB10_A2" },
+        { GL_RGBA,     GL_RGBA, GL_HALF_FLOAT_OES,              0, "RGBA+HALF_FLOAT_OES" },
+    };
+
+    glBindFramebuffer(GL_FRAMEBUFFER, st->fbo);
+    for (size_t i = 0; i < sizeof(cands) / sizeof(cands[0]); i++) {
+        if (cands[i].need_es3 && !st->gles_es3) {
+            continue;
+        }
+        GLuint tex = 0;
+        glGenTextures(1, &tex);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D, 0, cands[i].internal_fmt,
+                     (GLsizei)w, (GLsizei)h, 0, cands[i].fmt, cands[i].type, NULL);
+        GLenum err = glGetError();
+        if (err == GL_NO_ERROR) {
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                                   GL_TEXTURE_2D, tex, 0);
+            if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE &&
+                glGetError() == GL_NO_ERROR) {
+                glBindTexture(GL_TEXTURE_2D, 0);
+                st->hdr_compose_texture = tex;
+                st->hdr_tex_width = w;
+                st->hdr_tex_height = h;
+                st->hdr_target_probed = 1;
+                drmtap_debug_log(ctx, "EGL: HDR two-pass compose target %ux%u (%s)",
+                                 w, h, cands[i].name);
+                return 1;
+            }
+        }
+        while (glGetError() != GL_NO_ERROR) {}
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                               GL_TEXTURE_2D, 0, 0);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glDeleteTextures(1, &tex);
+    }
+
+    if (st->hdr_target_probed == 0) {
+        st->hdr_target_probed = -1;
+    }
+    hdr_two_pass_backoff(ctx, st, w, h, "target probe", GL_NO_ERROR);
+    return 0;
+}
 
 /* YUV fourccs the external sampler converts; they take the colour hints below. */
 static int egl_fourcc_is_yuv(uint32_t f) {
@@ -2057,6 +2191,39 @@ static int egl_layer_texture(drmtap_ctx *ctx, const drmtap_layer_set *set,
     return 0;
 }
 
+/* Draw all layers of `set` with the currently bound compose program and FBO. */
+static void compose_draw_layers(GLuint prog, const drmtap_layer_set *set,
+                                const GLuint *texs, uint32_t width,
+                                uint32_t height) {
+    GLint loc_alpha = glGetUniformLocation(prog, "u_alpha");
+    GLint loc_blend = glGetUniformLocation(prog, "u_blend");
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    glActiveTexture(GL_TEXTURE0);
+    for (uint32_t i = 0; i < set->count; i++) {
+        const drmtap_layer *l = &set->layers[i];
+        float pos[8], tex[8], v[16];
+        drmtap_layer_quad(l, width, height, pos, tex);
+        for (int k = 0; k < 4; k++) {
+            v[k * 4 + 0] = pos[k * 2];
+            v[k * 4 + 1] = pos[k * 2 + 1];
+            v[k * 4 + 2] = tex[k * 2];
+            v[k * 4 + 3] = tex[k * 2 + 1];
+        }
+        glBindTexture(GL_TEXTURE_EXTERNAL_OES, texs[i]);
+        glUniform1f(loc_alpha, (float)l->alpha / 65535.0f);
+        glUniform1i(loc_blend, (int)l->blend);
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), v);
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), v + 2);
+        glEnableVertexAttribArray(0);
+        glEnableVertexAttribArray(1);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    }
+    glDisableVertexAttribArray(0);
+    glDisableVertexAttribArray(1);
+    glDisable(GL_BLEND);
+}
+
 /* Key the skip-unchanged hash on, beside the size: no real fourcc. */
 #define DRMTAP_COMPOSE_FOURCC 0x53504d43u  /* "CMPS" */
 
@@ -2128,51 +2295,124 @@ static int egl_compose_impl(drmtap_ctx *ctx, const drmtap_layer_set *set,
     }
 
     ensure_linear_texture(&state, width, height);
-    glBindFramebuffer(GL_FRAMEBUFFER, state.fbo);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
-                           state.linear_texture, 0);
-    glViewport(0, 0, width, height);
-    glDisable(GL_BLEND);
-    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-    glClear(GL_COLOR_BUFFER_BIT);
-
-    GLuint prog = state.compose_program;
-    glUseProgram(prog);
-    glUniform1i(glGetUniformLocation(prog, "image"), 0);
-    int hdr_on = (ctx->cur_hdr_eotf == DRMTAP_EOTF_PQ) ? 1 : 0;
-    glUniform1i(glGetUniformLocation(prog, "u_hdr"), hdr_on);
-    ret = bind_gamma_lut_texture(&state, ctx, prog, hdr_on);
-    if (ret != 0) {
+    /* Fail now if earlier setup (layer import or linear_texture) left a GL
+     * error, so two-pass neither masks it nor gets blamed for it. */
+    GLenum pre_err = glGetError();
+    if (pre_err != GL_NO_ERROR) {
+        drmtap_debug_log(ctx, "EGL: GL error 0x%x before compose draw, failing", pre_err);
+        while (glGetError() != GL_NO_ERROR) {}
+        ret = -EIO;
         goto cleanup;
     }
-    set_hdr_tonemap_uniforms(prog, ctx);
-    GLint loc_alpha = glGetUniformLocation(prog, "u_alpha");
-    GLint loc_blend = glGetUniformLocation(prog, "u_blend");
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    glActiveTexture(GL_TEXTURE0);
-    for (uint32_t i = 0; i < set->count; i++) {
-        const drmtap_layer *l = &set->layers[i];
-        float pos[8], tex[8], v[16];
-        drmtap_layer_quad(l, width, height, pos, tex);
-        for (int k = 0; k < 4; k++) {
-            v[k * 4 + 0] = pos[k * 2];
-            v[k * 4 + 1] = pos[k * 2 + 1];
-            v[k * 4 + 2] = tex[k * 2];
-            v[k * 4 + 3] = tex[k * 2 + 1];
+
+    int hdr_on = (ctx->cur_hdr_eotf == DRMTAP_EOTF_PQ) ? 1 : 0;
+    int two_pass = 0;
+    if (hdr_on) {
+        if (state.hdr_tex_retry_frames > 0) {
+            if (width != state.hdr_tex_fail_w || height != state.hdr_tex_fail_h) {
+                state.hdr_tex_retry_frames = 0;
+            } else {
+                state.hdr_tex_retry_frames--;
+            }
         }
-        glBindTexture(GL_TEXTURE_EXTERNAL_OES, texs[i]);
-        glUniform1f(loc_alpha, (float)l->alpha / 65535.0f);
-        glUniform1i(loc_blend, (int)l->blend);
-        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), v);
-        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), v + 2);
+        if (state.hdr_tex_retry_frames == 0) {
+            if (!state.hdr_post_program) {
+                state.hdr_post_program = create_program(vertex_shader_src, hdr_post_fs_src);
+                if (!state.hdr_post_program) {
+                    hdr_two_pass_backoff(ctx, &state, width, height, "post shader", glGetError());
+                }
+            }
+            if (state.hdr_post_program &&
+                ensure_hdr_compose_texture(ctx, &state, width, height)) {
+                two_pass = 1;
+            }
+        }
+    }
+
+    GLuint prog = state.compose_program;
+    if (two_pass) {
+        /* Pass 1: blend all layers in pre-CRTC framebuffer encoding into the
+         * high-bit-depth target. Keep u_lut on unit 1 (distinct from image on
+         * unit 0): GLES forbids active samplerExternalOES and sampler2D
+         * uniforms sharing a texture unit even when u_hdr == 0 (Mesa 0x502). */
+        glBindFramebuffer(GL_FRAMEBUFFER, state.fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                               state.hdr_compose_texture, 0);
+        glViewport(0, 0, width, height);
+        glDisable(GL_BLEND);
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glUseProgram(prog);
+        glUniform1i(glGetUniformLocation(prog, "image"), 0);
+        glUniform1i(glGetUniformLocation(prog, "u_lut"), 1);
+        glUniform1i(glGetUniformLocation(prog, "u_has_lut"), 0);
+        glUniform1i(glGetUniformLocation(prog, "u_hdr"), 0);
+        compose_draw_layers(prog, set, texs, width, height);
+        GLenum pass1_err = glGetError();
+        if (pass1_err != GL_NO_ERROR) {
+            hdr_two_pass_backoff(ctx, &state, width, height, "Pass 1", pass1_err);
+            two_pass = 0;
+        }
+    }
+
+    if (two_pass) {
+        /* Pass 2: apply CRTC GAMMA_LUT + PQ EOTF + tone-map once to the blended
+         * pre-CRTC image, writing XRGB8888 (BGRA) into state.linear_texture. */
+        static const float post_quad[16] = {
+            -1.0f, -1.0f, 0.0f, 0.0f,
+             1.0f, -1.0f, 1.0f, 0.0f,
+            -1.0f,  1.0f, 0.0f, 1.0f,
+             1.0f,  1.0f, 1.0f, 1.0f,
+        };
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                               state.linear_texture, 0);
+        glUseProgram(state.hdr_post_program);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, state.hdr_compose_texture);
+        glUniform1i(glGetUniformLocation(state.hdr_post_program, "image"), 0);
+        ret = bind_gamma_lut_texture(&state, ctx, state.hdr_post_program, 1);
+        if (ret != 0) {
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            goto cleanup;
+        }
+        set_hdr_tonemap_uniforms(state.hdr_post_program, ctx);
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), post_quad);
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), post_quad + 2);
         glEnableVertexAttribArray(0);
         glEnableVertexAttribArray(1);
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        glDisableVertexAttribArray(0);
+        glDisableVertexAttribArray(1);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        GLenum pass2_err = glGetError();
+        if (pass2_err != GL_NO_ERROR) {
+            hdr_two_pass_backoff(ctx, &state, width, height, "Pass 2", pass2_err);
+            two_pass = 0;
+        } else {
+            state.hdr_tex_logged_fallback = 0;
+        }
     }
-    glDisableVertexAttribArray(0);
-    glDisableVertexAttribArray(1);
-    glDisable(GL_BLEND);
+
+    if (!two_pass) {
+        glBindFramebuffer(GL_FRAMEBUFFER, state.fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                               state.linear_texture, 0);
+        glViewport(0, 0, width, height);
+        glDisable(GL_BLEND);
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glUseProgram(prog);
+        glUniform1i(glGetUniformLocation(prog, "image"), 0);
+        glUniform1i(glGetUniformLocation(prog, "u_hdr"), hdr_on);
+        ret = bind_gamma_lut_texture(&state, ctx, prog, hdr_on);
+        if (ret != 0) {
+            goto cleanup;
+        }
+        set_hdr_tonemap_uniforms(prog, ctx);
+        compose_draw_layers(prog, set, texs, width, height);
+    }
     glFinish();
 
     uint64_t key = drmtap_layers_key(set);
@@ -2278,6 +2518,9 @@ void drmtap_gpu_egl_thread_cleanup(void) {
 }
 int drmtap_gpu_egl_skip_active(void) {
     return 0;
+}
+int drmtap_gpu_egl_hdr_target_probed(void) {
+    return -1;
 }
 
 #endif /* HAVE_EGL */

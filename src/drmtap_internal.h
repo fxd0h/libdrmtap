@@ -478,6 +478,11 @@ void drmtap_gpu_egl_thread_cleanup(void);
  * context, so a broken hash shader or pass shows as a test failure, not a skip.
  * Only meaningful after a convert on this thread. For tests. */
 int drmtap_gpu_egl_skip_active(void);
+/* Result of the last HDR two-pass FBO target probe on this thread:
+ * 1 = renderable FP16/RGB10_A2 target supported, -1 = driver lacks one,
+ * 0 = not probed yet. For tests (so a GPU without half-float FBOs skips while
+ * a broken two-pass path still fails). */
+int drmtap_gpu_egl_hdr_target_probed(void);
 
 /* Convert a 16-bit/channel scanout (XR48/AR48/XB48/AB48) to XRGB8888.
  * bgr selects channel order (0 = XR48/AR48, 1 = XB48/AB48). When eotf is

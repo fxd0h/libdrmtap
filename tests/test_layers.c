@@ -26,6 +26,7 @@
 #include <unistd.h>
 #include <sys/mman.h>
 #include <fcntl.h>
+#include <pthread.h>
 
 #include "drmtap.h"
 #include "drmtap_internal.h"
@@ -565,6 +566,170 @@ static int make_buf(int ctrl, uint32_t w, uint32_t h, uint32_t pix_bgra, int che
     return fd;
 }
 
+static int make_half_buf(int ctrl, uint32_t w, uint32_t h,
+                         uint32_t top_bgra, uint32_t bot_bgra) {
+    size_t sz = (size_t)w * h * 4;
+    uint8_t *p = malloc(sz);
+    if (!p) {
+        return -1;
+    }
+    for (uint32_t y = 0; y < h; y++) {
+        uint32_t v = (y < h / 2) ? top_bgra : bot_bgra;
+        for (uint32_t x = 0; x < w; x++) {
+            memcpy(p + ((size_t)y * w + x) * 4, &v, 4);
+        }
+    }
+    int fd = drmtap_udmabuf_wrap(ctrl, p, sz);
+    free(p);
+    return fd;
+}
+
+/* The GPU composer itself (not convert_packet, which falls back to the CPU when
+ * the GPU fails and would turn a broken GPU path into a pass). */
+static int gpu_compose(drmtap_ctx *ctx, const drmtap_layer_set *s, uint8_t *copy) {
+    void *out = NULL;
+    size_t sz = 0;
+    int r = drmtap_gpu_egl_compose(ctx, s, &out, &sz);
+    if (r == 0) {
+        memcpy(copy, out, sz);
+    }
+    return r;
+}
+
+typedef struct {
+    int ctrl;
+    uint32_t w;
+    uint32_t h;
+} hdr_two_pass_args_t;
+
+/* Runs on a fresh thread so Pass 1 is the very first draw on compose_program
+ * (no earlier SDR compose has bound u_lut yet, catching Mesa 0x502 if u_lut
+ * shares unit 0 with samplerExternalOES). Uses a vertically asymmetric coloured
+ * overlay, an absolute GAMMA_LUT expectation, and two peak luminances so Pass 2
+ * mutants (skip LUT, swap R/B, vertical flip, ignore u_peak_n) all fail. */
+static void *hdr_two_pass_thread(void *arg) {
+    const hdr_two_pass_args_t *a = arg;
+    const uint32_t W = a->w, H = a->h;
+    drmtap_ctx *tctx = drmtap_open_render(NULL);
+    if (!tctx || !drmtap_gpu_egl_available(tctx)) {
+        if (tctx) drmtap_close(tctx);
+        return NULL;
+    }
+    int bg_blk = make_buf(a->ctrl, W, H, 0xff000000u, 0);
+    /* Top half red at alpha 128, bottom half black at alpha 128. */
+    int ov_cov = make_half_buf(a->ctrl, W, H, 0x80ff0000u, 0x80000000u);
+    int ov_pre = make_half_buf(a->ctrl, W, H, 0x80800000u, 0x80000000u);
+    /* Opaque PQ highlight (code 180/255 ~ 655 nits) for u_peak_n check. */
+    int ov_hi  = make_buf(a->ctrl, W, H, 0xffb4b4b4u, 0);
+    uint8_t *out_cov = malloc((size_t)W * H * 4);
+    uint8_t *out_pre = malloc((size_t)W * H * 4);
+    if (!out_cov || !out_pre) {
+        check(0, "HDR two-pass fixture: output buffer allocation failed");
+        goto done;
+    }
+    if (bg_blk < 0 || ov_cov < 0 || ov_pre < 0 || ov_hi < 0) {
+        printf("  SKIP: HDR two-pass udmabuf create failed\n");
+        goto done;
+    }
+
+    drmtap_layer_set h;
+    memset(&h, 0, sizeof(h));
+    h.crtc_w = W; h.crtc_h = H; h.count = 2; h.lit = 2; h.nfds = 2;
+    h.hdr_eotf = DRMTAP_EOTF_PQ;
+    h.hdr_max_nits = 418;
+    h.layers[0] = mk_layer(30, W, H, 0, 0, W, H, 0);
+    h.layers[0].fd_index[0] = 0; h.layers[0].fb_id = 3001;
+    h.layers[0].blend = DRMTAP_BLEND_NONE;
+    h.layers[1] = mk_layer(31, W, H, 0, 0, W, H, 1);
+    h.layers[1].fd_index[0] = 1; h.layers[1].fb_id = 3002;
+    h.layers[1].format = FMT_AR24;
+
+    tctx->cur_hdr_eotf = DRMTAP_EOTF_PQ;
+    tctx->cur_hdr_max_nits = 418;
+    tctx->cur_has_gamma_lut = 0;
+
+    /* First compose on this fresh thread: Coverage red top half over black. */
+    h.fds[0] = bg_blk; h.fds[1] = ov_cov;
+    h.layers[1].blend = DRMTAP_BLEND_COVERAGE;
+    int rc = gpu_compose(tctx, &h, out_cov);
+    if (rc == 0 && drmtap_gpu_egl_hdr_target_probed() < 0) {
+        printf("  SKIP: GPU has no renderable FP16/RGB10_A2 target\n");
+        goto done;
+    }
+    h.fds[1] = ov_pre; h.layers[1].fb_id = 3003;
+    h.layers[1].blend = DRMTAP_BLEND_PREMULTI;
+    int rp = gpu_compose(tctx, &h, out_pre);
+
+    size_t top_off = ((size_t)(H / 4) * W + (W / 2)) * 4;
+    size_t bot_off = ((size_t)((3 * H) / 4) * W + (W / 2)) * 4;
+    const uint8_t *tc = out_cov + top_off, *tp = out_pre + top_off;
+    const uint8_t *bc = out_cov + bot_off;
+    check(rc == 0 && rp == 0 && near(tc[2], 227) && near(tp[2], 227) &&
+          tc[1] == 0 && tc[0] == 0 && bc[2] == 0 && bc[1] == 0 && bc[0] == 0,
+          "HDR two-pass (fresh thread): Coverage red matches Pre-multiplied (~227), R/B and Y intact");
+
+    /* Non-identity quadratic GAMMA_LUT (x^2): pre-CRTC red 0.5 maps to 0.25
+     * before PQ decode (~59 instead of ~227 without LUT). */
+    h.has_gamma_lut = 1;
+    tctx->cur_has_gamma_lut = 1;
+    for (uint32_t i = 0; i < DRMTAP_GAMMA_LUT_N; i++) {
+        uint32_t v = (i * i * 65535u) /
+                     ((DRMTAP_GAMMA_LUT_N - 1u) * (DRMTAP_GAMMA_LUT_N - 1u));
+        h.gamma_lut[i * 3 + 0] = (uint16_t)v;
+        h.gamma_lut[i * 3 + 1] = (uint16_t)v;
+        h.gamma_lut[i * 3 + 2] = (uint16_t)v;
+    }
+    memcpy(tctx->cur_gamma_lut, h.gamma_lut, sizeof(tctx->cur_gamma_lut));
+    h.fds[1] = ov_cov; h.layers[1].fb_id = 3004;
+    h.layers[1].blend = DRMTAP_BLEND_COVERAGE;
+    rc = gpu_compose(tctx, &h, out_cov);
+    h.fds[1] = ov_pre; h.layers[1].fb_id = 3005;
+    h.layers[1].blend = DRMTAP_BLEND_PREMULTI;
+    rp = gpu_compose(tctx, &h, out_pre);
+    int r_lut_c = tc[2], r_lut_p = tp[2];
+    check(rc == 0 && rp == 0 &&
+          r_lut_c >= 56 && r_lut_c <= 62 && r_lut_p >= 56 && r_lut_p <= 62 &&
+          near(r_lut_c, r_lut_p) && tc[0] == 0 && bc[2] == 0,
+          "HDR two-pass + GAMMA_LUT: absolute red (~59) matches between Coverage and Pre-multiplied");
+
+    /* Custom SDR white (drmtap_set_sdr_white): red 0.5 at peak=418 lifts from
+     * ~227 (203 nits) to ~248 (100 nits) in Pass 2. */
+    h.has_gamma_lut = 0;
+    tctx->cur_has_gamma_lut = 0;
+    h.hdr_max_nits = 418; tctx->cur_hdr_max_nits = 418;
+    h.fds[1] = ov_cov; h.layers[1].fb_id = 3004;
+    h.layers[1].blend = DRMTAP_BLEND_COVERAGE;
+    int rsw_set = drmtap_set_sdr_white(tctx, 100u);
+    int rsw = gpu_compose(tctx, &h, out_cov);
+    int v_sw100 = out_cov[top_off + 2];
+    check(rsw_set == 0 && rsw == 0 && v_sw100 >= 245 && v_sw100 <= 251,
+          "HDR two-pass Pass 2 respects drmtap_set_sdr_white(100) (~248)");
+    drmtap_set_sdr_white(tctx, 0u);
+
+    /* Peak luminance (u_peak_n): 655-nit highlight clips to ~255 at peak=400
+     * and rolls off to ~246 at peak=4000. */
+    h.fds[1] = ov_hi; h.layers[1].fb_id = 3006;
+    h.layers[1].blend = DRMTAP_BLEND_NONE;
+    h.hdr_max_nits = 400; tctx->cur_hdr_max_nits = 400;
+    int r400 = gpu_compose(tctx, &h, out_pre);
+    h.hdr_max_nits = 4000; tctx->cur_hdr_max_nits = 4000;
+    int r4000 = gpu_compose(tctx, &h, out_cov);
+    int v400 = out_pre[top_off + 2], v4000 = out_cov[top_off + 2];
+    check(r400 == 0 && r4000 == 0 && v400 >= 254 &&
+          v4000 >= 243 && v4000 <= 249 && (v400 - v4000) >= 6,
+          "HDR two-pass Pass 2 respects hdr_max_nits peak roll-off (400 vs 4000 nits)");
+
+done:
+    free(out_cov);
+    free(out_pre);
+    if (bg_blk >= 0) close(bg_blk);
+    if (ov_cov >= 0) close(ov_cov);
+    if (ov_pre >= 0) close(ov_pre);
+    if (ov_hi >= 0) close(ov_hi);
+    drmtap_close(tctx);
+    return NULL;
+}
+
 static int convert(drmtap_ctx *ctx, const drmtap_layer_set *s, drmtap_frame_info *f,
                    uint8_t *copy, size_t cap) {
     uint8_t buf[DRMTAP_PKT_MAX_LEN];
@@ -580,18 +745,6 @@ static int convert(drmtap_ctx *ctx, const drmtap_layer_set *s, drmtap_frame_info
                        (const uint8_t *)f->data + (size_t)y * f->stride, (size_t)f->width * 4);
             }
         }
-    }
-    return r;
-}
-
-/* The GPU composer itself (not convert_packet, which falls back to the CPU when
- * the GPU fails and would turn a broken GPU path into a pass). */
-static int gpu_compose(drmtap_ctx *ctx, const drmtap_layer_set *s, uint8_t *copy) {
-    void *out = NULL;
-    size_t sz = 0;
-    int r = drmtap_gpu_egl_compose(ctx, s, &out, &sz);
-    if (r == 0) {
-        memcpy(copy, out, sz);
     }
     return r;
 }
@@ -1011,6 +1164,17 @@ static void test_convert_packet(void) {
         uint32_t rot = 0;
         check(r == 0 && drmtap_plane_rotation(ctx, &rot) == 0 && rot == DRMTAP_ROT_0,
               "after a composed convert, plane_rotation answers ROTATE_0");
+
+        /* HDR two-pass compose (#78) on a fresh thread (see hdr_two_pass_thread). */
+        {
+            hdr_two_pass_args_t ha = { ctrl, W, H };
+            pthread_t th;
+            if (pthread_create(&th, NULL, hdr_two_pass_thread, &ha) == 0) {
+                pthread_join(th, NULL);
+            } else {
+                check(0, "spawn fresh thread for HDR two-pass test");
+            }
+        }
     }
 
     /* a chroma plane in an fd of its own is bounded by its whole extent */
