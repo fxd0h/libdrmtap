@@ -707,7 +707,7 @@ static void *hdr_two_pass_thread(void *arg) {
     check(rsw_set == 0 && rsw == 0 && v_sw100 >= 245 && v_sw100 <= 251,
           "HDR two-pass Pass 2 respects drmtap_set_sdr_white(100) (~248)");
     /* The single pass fallback takes the SDR white too: an opaque mid grey
-     * (~227 at 203 nits) lifts at 100 nits. */
+     * (~181 at 203 nits) lifts at 100 nits (~244). */
     drmtap_gpu_egl_test_single_pass(1);
     h.fds[1] = ov_mid; h.layers[1].fb_id = 3008;
     h.layers[1].blend = DRMTAP_BLEND_NONE;
@@ -1072,7 +1072,7 @@ static void test_convert_packet(void) {
             if (yfd >= 0) close(yfd);
             if (cfd >= 0) close(cfd);
         }
-        /* One P010 layer (10-bit YUV 4:2:0, BT.2020, limited range): mid grey, luma
+        /* One P010 layer (10-bit YUV 4:2:0, tagged BT.2020 limited range): mid grey, luma
          * code 502 and neutral chroma 512, in one fd. The GPU decodes it to ~0.494:
          * ~126 on an SDR screen, and on a PQ screen at 418 nits that is ~87 nits, ~175
          * after the tone map (an RGB grey of the same code gives the same). Whole
@@ -1125,6 +1125,44 @@ static void test_convert_packet(void) {
                     }
                     close(pfd);
                 }
+            }
+        }
+        /* P010 range: luma 940 is white in limited range (255) and 940/1023 of white
+         * in full range (~234), so a decode that ignored color_range would fail one of
+         * the two. Neutral chroma: this does not tell BT.2020 from BT.709. */
+        {
+            enum { QW = 32, QH = 16 };
+            size_t qy = (size_t)QW * QH * 2, quv = (size_t)QW * (QH / 2) * 2;
+            uint8_t *qb = malloc(4096);
+            if (qb) {
+                memset(qb, 0, 4096);
+                uint16_t *yy = (uint16_t *)qb, *uv = (uint16_t *)(qb + qy);
+                for (size_t i = 0; i < (size_t)QW * QH; i++) yy[i] = (uint16_t)(940u << 6);
+                for (size_t i = 0; i < quv / 2; i++) uv[i] = (uint16_t)(512u << 6);
+                int qfd = drmtap_udmabuf_wrap(ctrl, qb, 4096);
+                free(qb);
+                for (int full = 0; full < 2 && qfd >= 0; full++) {
+                    drmtap_layer_set n;
+                    memset(&n, 0, sizeof(n));
+                    n.crtc_w = QW; n.crtc_h = QH; n.count = 1; n.lit = 1; n.nfds = 1; n.fds[0] = qfd;
+                    n.layers[0] = mk_layer(15, QW, QH, 0, 0, QW, QH, 0);
+                    n.layers[0].fb_id = 4400 + full;
+                    n.layers[0].format = 0x30313050u;   /* P010 */
+                    n.layers[0].num_planes = 2;
+                    n.layers[0].pitches[0] = QW * 2;
+                    n.layers[0].pitches[1] = QW * 2;
+                    n.layers[0].offsets[1] = (uint32_t)qy;
+                    n.layers[0].fd_index[1] = 0;
+                    n.layers[0].color_encoding = DRMTAP_YCBCR_BT2020;
+                    n.layers[0].color_range = full ? DRMTAP_RANGE_FULL : DRMTAP_RANGE_LIMITED;
+                    n.layers[0].flags = DRMTAP_LAYER_FLAG_PRIMARY;
+                    static uint8_t qout[QW * QH * 4];
+                    r = convert(ctx, &n, &f, qout, sizeof(qout));
+                    const uint8_t *px = qout + ((size_t)(QH / 2) * QW + QW / 2) * 4;
+                    check(r == 0 && (full ? (px[1] >= 228 && px[1] <= 240) : px[1] >= 250),
+                          full ? "P010 luma 940 in full range: ~234" : "P010 luma 940 in limited range: white");
+                }
+                if (qfd >= 0) close(qfd);
             }
         }
         /* HLG on the GPU: an XR24 grey 0xbf (code 0.749) on an HLG screen of 1000 nits

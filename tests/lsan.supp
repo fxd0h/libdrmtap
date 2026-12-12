@@ -10,8 +10,8 @@
 # meaningful (a real, fixable leak still shows up instead of drowning in EGL
 # driver allocations).
 #
-# Matched by the Mesa libraries, not by our function name: a name would also
-# hide a real leak in libdrmtap code under drmtap_gpu_egl_available(). Every
-# leak an unsuppressed ASan run reports has one of these in its stack.
-leak:libEGL_mesa.so
-leak:libgallium
+# Matched on egl_display_for_ctx(), the function that initializes the display,
+# and nothing wider: drmtap_gpu_egl_available() also covered our own code below it,
+# and a match on the Mesa libraries also covers every EGLImage we import, so a
+# missing eglDestroyImage went unreported. Both were checked with a planted leak.
+leak:egl_display_for_ctx

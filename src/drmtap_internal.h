@@ -492,8 +492,8 @@ void drmtap_gpu_egl_test_single_pass(int on);
 
 /* Convert a 16-bit/channel scanout (XR48/AR48/XB48/AB48) to XRGB8888.
  * bgr selects channel order (0 = XR48/AR48, 1 = XB48/AB48). When eotf is
- * DRMTAP_EOTF_PQ the 16-bit values are PQ-decoded and tone-mapped to SDR;
- * otherwise they are reduced to 8-bit directly. (pixel_convert.c) */
+ * DRMTAP_EOTF_PQ or DRMTAP_EOTF_HLG the 16-bit values are decoded and tone-mapped
+ * to SDR; otherwise they are reduced to 8-bit directly. (pixel_convert.c) */
 int drmtap_convert_rgb16(const void *src, void *dst,
                          uint32_t width, uint32_t height,
                          uint32_t src_stride, uint32_t dst_stride,
