@@ -95,7 +95,7 @@ println!("{}x{} pixels captured", frame.width(), frame.height());
 | Intel (i915/xe) X/Y-tiled deswizzle | ✅ CPU fallback |
 | AMD (amdgpu) deswizzle | ⛔ EGL only — no CPU decoder, fails closed |
 | Nvidia (nvidia-drm) blocklinear deswizzle | ⛔ EGL only — there is no CPU decoder; the CPU path returns `-ENOTSUP` (0.5.3) |
-| HDR10 → SDR tone-map (AR30/XR30/AB30/XB30, XR48/AR48/XB48/AB48) | ✅ Implemented (P010 not yet). The CRTC `GAMMA_LUT` a compositor such as KWin 6 programs in HDR is applied before the PQ decode (0.6.2), verified on i915 with an `AB30` + PQ scanout |
+| HDR10 → SDR tone-map (AR30/XR30/AB30/XB30, XR48/AR48/XB48/AB48) | ✅ Implemented (P010 not yet). The CRTC `GAMMA_LUT` a compositor such as KWin 6 programs in HDR is applied before the PQ decode (0.6.2), verified on i915 with an `AB30` + PQ scanout. Windows on their own planes are blended before the tone-map, like the display does (0.6.2). SDR white is 203 nits unless the caller passes the compositor value with `drmtap_set_sdr_white()` (0.6.2) |
 | Frame differencing (dirty rects) | ✅ Implemented |
 | Thread-safe (one `drmtap_ctx` per thread) | ✅ By design |
 | Coexists with NoMachine/Sunshine | ✅ By design |
@@ -329,7 +329,7 @@ gives the range of ABI levels the loaded library serves, and `DRMTAP_ABI_LEVEL` 
 level of the header a consumer was built with. A consumer accepts the library when
 `oldest <= DRMTAP_ABI_LEVEL <= current` and enables features by level: level 1 is the
 0.5.x API (a library without `drmtap_abi` is level 1), level 2 (0.6.0) adds the packet
-API. A consumer that `dlopen()`s the library can therefore accept a newer minor without
+API, level 3 (0.6.2) adds `drmtap_set_sdr_white()`. A consumer that `dlopen()`s the library can therefore accept a newer minor without
 an update, as long as the level range still covers it. The level is the library's own
 claim, not an integrity check: load it from a trusted absolute path.
 
@@ -560,7 +560,7 @@ Areas where we especially need help:
 Thanks to everyone who reported a bug, tested on their own hardware or sent code. Most of what works on GPUs we do not own works because of them.
 
 **Pull requests**
-- [vlw](https://github.com/vlw): CRTC `GAMMA_LUT` before the PQ decode, the fix for KWin 6 HDR ([#77](https://github.com/fxd0h/libdrmtap/pull/77))
+- [vlw](https://github.com/vlw): CRTC `GAMMA_LUT` before the PQ decode, the fix for KWin 6 HDR ([#77](https://github.com/fxd0h/libdrmtap/pull/77)), HDR planes blended before the tone-map ([#83](https://github.com/fxd0h/libdrmtap/pull/83)) and `drmtap_set_sdr_white()` ([#82](https://github.com/fxd0h/libdrmtap/pull/82))
 - [jensvonbulow](https://github.com/jensvonbulow): a cheaper GPU cursor readback ([#72](https://github.com/fxd0h/libdrmtap/pull/72))
 
 **Reports, testing and reviews**

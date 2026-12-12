@@ -557,6 +557,8 @@ impl DrmTap {
     /// `10..=10000` (e.g. `reference_lum` from Wayland
     /// `wp_image_description_info_v1.luminances` via
     /// `wp_color_management_output_v1`). Persists across frames until changed again.
+    ///
+    /// Available since 0.6.2.
     pub fn set_sdr_white(&mut self, nits: u32) -> Result<()> {
         let ret = unsafe { ffi::drmtap_set_sdr_white(self.ctx.0, nits) };
         check(self.ctx.0, ret)
@@ -839,7 +841,8 @@ pub fn version() -> (u8, u8, u8) {
 }
 
 /// The ABI levels the C library serves, as `(current, oldest)`, from `drmtap_abi()`.
-/// Level 1 is the 0.5.x API, level 2 (0.6.0) adds the packet API. A caller built
+/// Level 1 is the 0.5.x API, level 2 (0.6.0) adds the packet API, level 3 (0.6.2)
+/// adds `drmtap_set_sdr_white`. A caller built
 /// against level X can use the library when `oldest <= X <= current`.
 pub fn abi() -> (u32, u32) {
     let (mut cur, mut old) = (0u32, 0u32);

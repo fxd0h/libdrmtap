@@ -117,8 +117,9 @@ pub struct drmtap_dmabuf_desc {
 }
 
 /// ABI level of the bundled C library (`DRMTAP_ABI_LEVEL` in drmtap.h): 1 = the
-/// 0.5.x API, 2 = 0.6.0 (adds the packet API). See `drmtap_abi()`.
-pub const DRMTAP_ABI_LEVEL: u32 = 2;
+/// 0.5.x API, 2 = 0.6.0 (adds the packet API), 3 = 0.6.2 (adds
+/// `drmtap_set_sdr_white`). See `drmtap_abi()`.
+pub const DRMTAP_ABI_LEVEL: u32 = 3;
 /// Largest libdrmtap packet in bytes (multi-plane split capture, 0.6.0).
 pub const DRMTAP_PACKET_MAX_BYTES: usize = 1024;
 /// Most DMA-BUF fds a packet carries.
@@ -139,7 +140,7 @@ pub struct drmtap_packet {
 extern "C" {
     // Version
     pub fn drmtap_version() -> c_int;
-    /// The ABI levels the library serves, oldest..current (0.6.0: 1..2).
+    /// The ABI levels the library serves, oldest..current (0.6.0: 1..2, 0.6.2: 1..3).
     /// Either pointer may be null.
     pub fn drmtap_abi(current: *mut u32, oldest: *mut u32);
 
@@ -215,7 +216,7 @@ extern "C" {
     /// Set the SDR diffuse white luminance (in nits) for HDR10 -> SDR tone-mapping
     /// (`0` = default 203 nits, or `10..=10000`). Persists across frames; in split
     /// capture, call on the converter context (`drmtap_convert_dmabuf` /
-    /// `drmtap_convert_packet`).
+    /// `drmtap_convert_packet`). Added in 0.6.2 (ABI level 3).
     pub fn drmtap_set_sdr_white(ctx: *mut drmtap_ctx, nits: u32) -> c_int;
 
     // Cursor

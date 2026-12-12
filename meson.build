@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 
 project('libdrmtap', 'c',
-    version: '0.6.1',
+    version: '0.6.2',
     license: 'MIT',
     default_options: [
         'c_std=c11',
@@ -402,7 +402,7 @@ test('wire', test_wire, suite: 'unit')
 test('convert', test_convert, suite: 'unit',
     env: ['LSAN_OPTIONS=suppressions=' + meson.project_source_root() / 'tests' / 'lsan.supp'],
 )
-# The only unit test that builds a real EGL context: it needs the same LSan
+# hashskip and convert build a real EGL context: they need the same LSan
 # suppression as the integration tests (the Mesa display is never terminated).
 test('hashskip', test_hashskip, suite: 'unit',
     env: ['LSAN_OPTIONS=suppressions=' + meson.project_source_root() / 'tests' / 'lsan.supp'],

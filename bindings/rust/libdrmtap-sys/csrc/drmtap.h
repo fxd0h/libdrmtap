@@ -31,7 +31,7 @@ extern "C" {
  * site. */
 #define DRMTAP_VERSION_MAJOR 0
 #define DRMTAP_VERSION_MINOR 6
-#define DRMTAP_VERSION_PATCH 1
+#define DRMTAP_VERSION_PATCH 2
 
 /**
  * @brief Get the library version as a packed integer.
@@ -56,16 +56,21 @@ int drmtap_version(void);
  * composed pixels with dma_buf_fd -1; a composed frame's fb_id is the primary
  * plane's and no longer tracks the content (not a content key). A caller that
  * handles errors and a -1 fd as 0.5.x documented keeps working.
+ * 3 = 0.6.2: adds drmtap_set_sdr_white(). A level-2 caller sees one change: a
+ * packet from drmtap_grab_packet() on an HDR screen with a CRTC GAMMA_LUT carries
+ * a trailer that a 0.6.0 or 0.6.1 converter rejects, so both ends of such a split
+ * need 0.6.2. SDR packets are unchanged.
  */
-#define DRMTAP_ABI_LEVEL 2
+#define DRMTAP_ABI_LEVEL 3
 /**
  * @brief The range of ABI levels this library serves, oldest..current.
  *
  * A consumer built against level X (DRMTAP_ABI_LEVEL of its header) accepts the
  * library if and only if oldest <= X <= current, and turns features on by level
- * (level 2: the packet API). A consumer that dlopen()s the library and finds no
+ * (level 2: the packet API, level 3: drmtap_set_sdr_white()). A consumer that dlopen()s the library and finds no
  * `drmtap_abi` symbol has a level-1 library (0.5.x): current = oldest = 1.
- * 0.6.0 answers current = 2, oldest = 1.
+ * 0.6.0 and 0.6.1 answer current = 2, oldest = 1; 0.6.2 answers current = 3,
+ * oldest = 1.
  *
  * The values are compile-time constants of the loaded library: the call keeps no
  * state, takes no lock, allocates nothing, reads no environment or configuration,
@@ -1084,6 +1089,7 @@ int drmtap_set_output_buffer(drmtap_ctx *ctx, void *dst, size_t len);
  * @param ctx  Capture or render context
  * @param nits Reference white in cd/m^2 (0 = default 203, or 10..10000)
  * @return 0 on success, -EINVAL on a NULL ctx or an out-of-range value
+ * Added in 0.6.2 (level 3).
  */
 int drmtap_set_sdr_white(drmtap_ctx *ctx, uint32_t nits);
 
@@ -1174,6 +1180,8 @@ int drmtap_convert_format(const void *src, void *dst,
  * @param max_nits   Content/mastering peak luminance for the highlight roll-off
  *                   (0 = a sensible default). Brighter peaks spread highlights
  *                   over more of the top range instead of clipping to white.
+ *                   SDR white is always the default 203 nits here: this call
+ *                   takes no context, so drmtap_set_sdr_white() does not reach it.
  * @return 0 on success, -ENOTSUP for an unsupported format, -EINVAL on bad args
  */
 int drmtap_tonemap_hdr10(const void *src, void *dst,
