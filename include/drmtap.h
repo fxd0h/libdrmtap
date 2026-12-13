@@ -70,8 +70,8 @@ int drmtap_version(void);
  * library if and only if oldest <= X <= current, and turns features on by level
  * (level 2: the packet API, level 3: drmtap_set_sdr_white() and
  * drmtap_tonemap_hdr10_white()). A consumer that dlopen()s the library and
- * finds no
- * `drmtap_abi` symbol has a level-1 library (0.5.x): current = oldest = 1.
+ * finds no `drmtap_abi` symbol has a level-1 library (0.5.x): current =
+ * oldest = 1.
  * 0.6.0 and 0.6.1 answer current = 2, oldest = 1; 0.6.2 answers current = 3,
  * oldest = 1.
  *
