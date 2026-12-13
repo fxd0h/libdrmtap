@@ -16,7 +16,8 @@ libdrmtap captures screen contents at the kernel level using DRM/KMS APIs. Unlik
 > **Verified here:** Intel Meteor Lake-P (`i915`, multiple displays up to
 > 3840x2160, EGL detiling of the tiled/compressed framebuffer), AMD RX560
 > (Polaris/gfx8, tiled `XR30`), NVIDIA Jetson Orin Nano (`nvidia-drm`, aarch64,
-> Wayland), and `virtio_gpu` (QEMU/Parallels VMs).
+> Wayland), and `virtio_gpu` (QEMU/Parallels VMs). 0.6.2 was measured on all four
+> before release (HLG and `P010` with synthetic buffers only).
 >
 > **Confirmed by outside testers, on their hardware:** AMD RX Vega 64 (gfx9, X11)
 > by GK-Gaming, and Intel Raptor Lake with a hybrid NVIDIA GPU (Ubuntu 26.04,
@@ -80,6 +81,14 @@ roll-off, and `P010` (overlay-video YUV) is decoded and tone-mapped on the GPU.
 call it on the context that converts, the descriptor and the packet do not carry it),
 and windows on their own planes are blended before the tone-map when the GL driver can
 render to an FP16 or RGB10_A2 target (0.6.2).
+Without a context, `drmtap_tonemap_hdr10()` and `drmtap_tonemap_hdr10_white()` (0.6.2, with
+the SDR white as an argument) tone-map a PQ buffer the caller already has.
+
+On i915 up to gen7 a tiled scanout can carry a bit-6 address swizzle that the CPU detile
+does not undo. Since 0.6.2 `drmtap_grab_mapped()` in a process that captures directly, and
+the CPU fallback of `drmtap_convert_dmabuf()` / `drmtap_convert_packet()`, read such a buffer
+through the GTT; the fast path, a grab through `drmtap-helper` and `drmtap_deswizzle()` do
+not and need EGL there. Not measured on a machine that swizzles.
 
 ## Usage
 
