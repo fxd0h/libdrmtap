@@ -22,7 +22,8 @@ frame is the scanout as it is, in the format `Frame::format()` names.
 > **Verified here:** Intel Meteor Lake-P (`i915`, multi-display 4K, EGL
 > detiling), AMD RX560 (Polaris/gfx8), NVIDIA Jetson Orin Nano (`nvidia-drm`,
 > aarch64, Wayland), and `virtio_gpu` (QEMU/Parallels VMs). 0.6.2 was measured on all
-> four before release (HLG and `P010` with synthetic buffers only).
+> four before release (HLG and `P010` with synthetic buffers only). 0.6.4 on Meteor Lake: one
+> `grab_mapped()` of a linear scanout maps no libEGL (10 mappings with 0.6.3).
 >
 > **Confirmed by outside testers, on their hardware:** AMD RX Vega 64 (gfx9, X11)
 > by GK-Gaming, and Intel Raptor Lake with a hybrid NVIDIA GPU (Ubuntu 26.04,
@@ -119,9 +120,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 libEGL and libGLESv2 are dlopened on first use. `grab_desc()` never loads them. `grab()` loads
 them only to compose a screen of several planes. `grab_mapped()` loads them for a tiled or
-compressed scanout, several planes or one plane that is not the screen as it is, and never for
-one LINEAR plane that is the screen (0.6.2 and 0.6.3 did on i915, fixed in 0.6.4). A setuid,
-setgid or file-capability process never loads them.
+compressed scanout, a framebuffer without a modifier, several planes or one plane that is not
+the screen as it is, and not for one LINEAR plane that is the screen (0.6.2 and 0.6.3 did on i915,
+fixed in 0.6.4), except through the helper on a virgl virtio-gpu. A setuid, setgid or
+file-capability process never loads them, and `DRMTAP_NO_EGL=1` keeps every call from loading
+them.
 
 ## Optional features
 

@@ -68,7 +68,9 @@ int drmtap_version(void);
  *
  * A consumer built against level X (DRMTAP_ABI_LEVEL of its header) accepts the
  * library if and only if oldest <= X <= current, and turns features on by level
- * (level 2: the packet API, level 3: drmtap_set_sdr_white() and drmtap_tonemap_hdr10_white()). A consumer that dlopen()s the library and finds no
+ * (level 2: the packet API, level 3: drmtap_set_sdr_white() and
+ * drmtap_tonemap_hdr10_white()). A consumer that dlopen()s the library and
+ * finds no
  * `drmtap_abi` symbol has a level-1 library (0.5.x): current = oldest = 1.
  * 0.6.0 and 0.6.1 answer current = 2, oldest = 1; 0.6.2 answers current = 3,
  * oldest = 1.
@@ -263,7 +265,8 @@ typedef struct {
  * plane is always returned as its buffer (an fd), also when it is stretched to the
  * CRTC or smaller than it: frame->width/height are then the buffer size, not the
  * CRTC mode (drmtap_grab_mapped() and drmtap_convert_packet() compose such a plane
- * to the CRTC size since 0.6.1).
+ * to the CRTC size since 0.6.1). Composing loads libEGL and libGLESv2 into this
+ * process; see "Which calls load" in the split section.
  *
  * @param ctx   Capture context
  * @param frame Output frame info (caller-allocated)
@@ -307,6 +310,10 @@ int drmtap_grab(drmtap_ctx *ctx, drmtap_frame_info *frame);
  * own size, and composing it is not tried again for 2 s while its shape stays the
  * same. A caller output buffer too small for the CRTC-sized frame is -ENOSPC, as
  * drmtap_set_output_buffer() says, not a fallback.
+ * A tiled or compressed scanout, a framebuffer without a modifier and a composed
+ * frame load libEGL and libGLESv2 into this process; one LINEAR plane that is the
+ * screen does not (except through drmtap-helper on a virgl virtio-gpu). See
+ * "Which calls load" in the split section.
  * A composed frame's fb_id is the PRIMARY plane's: it names no buffer holding
  * these pixels and does not change when only a window on another plane does, so
  * it is not a content key (compare pixels, or use DRMTAP_SKIP_UNCHANGED).
@@ -337,7 +344,8 @@ int drmtap_grab_mapped(drmtap_ctx *ctx, drmtap_frame_info *frame);
  * an EGL backend is available, the call transparently falls back to EGL-detiling
  * the exported fd instead of returning -ENOMEM. Such a frame is not cached — the
  * fd is re-exported each grab — and -ENOMEM is returned only when no EGL fallback
- * is possible.
+ * is possible. Checking for that fallback loads libEGL even for a LINEAR buffer,
+ * which then fails with -EIO.
  *
  * This path has no bit-6 swizzle check: on i915 up to gen7 without EGL a swizzled
  * tiled scanout comes out wrong with no error. drmtap_grab_mapped() in a process
@@ -426,10 +434,12 @@ int drmtap_frame_owns_data(const drmtap_frame_info *frame);
  *           composed), drmtap_grab_mapped() and drmtap_grab_mapped_fast() (a tiled
  *           or compressed scanout, a framebuffer without a modifier, several
  *           planes, or one plane scaled or smaller than the screen); one plane
- *           with a LINEAR modifier that is the screen never loads it (0.6.2 and
- *           0.6.3 did on i915, fixed in 0.6.4);
- *   always: drmtap_convert_dmabuf() and drmtap_convert_packet(), unless
- *           DRMTAP_NO_EGL is set.
+ *           with a LINEAR modifier that is the screen does not (0.6.2 and 0.6.3
+ *           did on i915, fixed in 0.6.4), except through drmtap-helper on a
+ *           virtio-gpu with virgl and in drmtap_grab_mapped_fast() when the
+ *           buffer cannot be CPU-mapped;
+ *   always: drmtap_convert_dmabuf() and drmtap_convert_packet().
+ * DRMTAP_NO_EGL=1 keeps every call from loading them.
  *
  * Since 0.6.0 the packet API further down (drmtap_grab_packet() +
  * drmtap_convert_packet()) is the split capture that also covers a scanout made of
@@ -497,6 +507,7 @@ typedef struct {
  * converter must OVERWRITE desc.dma_buf_fd with the fd number it received before
  * calling drmtap_convert_dmabuf(), and owns/closes that received fd. Fails with
  * -ENOTSUP if the capture path produced pixels but no transferable dma-buf.
+ * No GPU library is loaded by this call.
  *
  * Multi-plane scanout (0.6.0). The descriptor carries ONE buffer. When the CRTC
  * blends several planes (see drmtap_grab_packet()) this call keeps today's

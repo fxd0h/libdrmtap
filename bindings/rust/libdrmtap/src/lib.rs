@@ -443,6 +443,8 @@ impl DrmTap {
     /// The receiving half is not wrapped: `drmtap_open_render`/`drmtap_convert_dmabuf` exist in
     /// `libdrmtap-sys` and not here, so the consumer that imports this descriptor is expected to
     /// be using the C API (or the sys crate). This call is the exporter's side of that split.
+    ///
+    /// Loads no GPU library (libEGL, libGLESv2) into this process.
     pub fn grab_desc(&mut self) -> Result<(Frame, DmabufDesc)> {
         let mut raw = unsafe { std::mem::zeroed::<ffi::drmtap_frame_info>() };
         let mut desc = unsafe { std::mem::zeroed::<ffi::drmtap_dmabuf_desc>() };

@@ -154,11 +154,14 @@ The helper above is one trust boundary. The split-capture API is a second,
 independent one, for integrators that keep the GPU/EGL stack out of the
 privileged process entirely:
 
-- The **exporter** side (`drmtap_open` / `drmtap_grab_desc`) runs privileged and
+- The **exporter** side (`drmtap_open` / `drmtap_grab_desc` or `drmtap_grab_packet`) runs privileged and
   does only the minimal DRM work: pick the active CRTC, get its scanout
   framebuffer, export it as a DMA-BUF fd, and fill a `drmtap_dmabuf_desc`
   (geometry, per-plane offsets/pitches, modifier, HDR state). No EGL, no GPU
-  driver on this side.
+  driver on this side. `drmtap_grab()` and `drmtap_grab_mapped()` are not exporter
+  calls: in a privileged process that is not setuid, setgid or file-capability (a
+  root service) they load libEGL, libGLESv2 and the GPU driver when the frame needs
+  the GPU. README.md, "Which calls load the GPU stack", has the list.
 - The **converter** side (`drmtap_open_render` / `drmtap_convert_dmabuf`) runs
   unprivileged (a render node only, no KMS master, no helper), imports the
   DMA-BUF, EGL-detiles it and converts to linear RGBA.
