@@ -207,10 +207,10 @@ println!("{}x{} pixels captured", frame.width(), frame.height());
 
 ### Requirements
 
-The tiled/compressed framebuffer path (Intel/AMD/Nvidia modifiers) uses the DRM
-`GETFB2` ioctl, which mainline added in **Linux 5.7**. Ubuntu 20.04 (5.4) has it
-backported; 22.04 (5.15), 24.04 (6.8) and newer have it. Linear framebuffers
-(virtio-gpu and similar VMs) work on older kernels.
+Capture uses the DRM `GETFB2` ioctl for every framebuffer, linear ones included,
+and mainline added it in **Linux 5.7**. Ubuntu 20.04 (5.4) has it backported;
+22.04 (5.15), 24.04 (6.8) and newer have it. There is no fallback to the older
+`GETFB`, so a kernel without `GETFB2` captures nothing.
 
 ### Build
 
