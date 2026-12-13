@@ -6,6 +6,32 @@ the `libdrmtap` wrapper crate all share ONE version. 0.5.0 declared that move an
 did not complete it - the wrapper still shipped 0.3.4 pinned to a `-sys` range that
 could not reach 0.5.0 - so the shared line only actually holds from 0.5.1.
 
+## [0.6.4] - 2026-12-13
+
+A linear scanout on i915 no longer loads the GPU userspace into the process that captures it.
+
+### Fixed: `drmtap_grab_mapped()` loaded EGL for every i915 scanout (#86)
+
+- Since 0.6.2 the bit-6 swizzle check in `drmtap_grab_mapped()` asked whether EGL was available
+  before asking whether the buffer was swizzled, so every grab on i915 or xe dlopened libEGL and
+  libGLESv2 and initialised the GPU driver, a linear scanout included. 0.6.1 never did that for
+  a linear scanout, and RustDesk keeps EGL out of its root service. Reported by the RustDesk
+  maintainers.
+- The check now asks `GET_TILING` first, which loads nothing, and probes EGL only for a tiled
+  buffer with a bit-6 swizzle. Measured on i915 with a linear scanout: libEGL mappings in the
+  capturing process after one grab, 0 with 0.6.1, 10 with 0.6.3, 0 now; `drmtap_grab_mapped_fast()`,
+  `drmtap_grab()`, `drmtap_grab_desc()` and `drmtap_grab_packet()` were and stay at 0. A tiled
+  scanout loads EGL as before, it needs it.
+- The flag that logs a missing `GET_TILING` once is atomic now; two contexts on two threads
+  could race on it.
+
+### Tests
+
+- A unit test pins the order of the decision: no EGL probe unless the buffer is swizzled.
+- An integration test checks, in a fresh process, that `drmtap_grab()`, `drmtap_grab_desc()` and
+  `drmtap_grab_packet()` map no libEGL, and that `drmtap_grab_mapped()` maps none on a linear
+  scanout. It runs in CI on vkms. Both fail when the order is reversed.
+
 ## [0.6.3] - 2026-12-12
 
 Documentation only. The crates.io pages of both crates now say what 0.6.2 already does.
@@ -1505,6 +1531,7 @@ entry point is additive and would not on its own have justified more than a patc
 - amdgpu EGL detile fix, privileged-helper hardening, and a batch of full-audit
   fixes.
 
+[0.6.4]: https://github.com/fxd0h/libdrmtap/releases/tag/v0.6.4
 [0.6.3]: https://github.com/fxd0h/libdrmtap/releases/tag/v0.6.3
 [0.6.2]: https://github.com/fxd0h/libdrmtap/releases/tag/v0.6.2
 [0.6.1]: https://github.com/fxd0h/libdrmtap/releases/tag/v0.6.1
