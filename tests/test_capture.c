@@ -283,7 +283,10 @@ static void test_export_paths_load_no_egl(void) {
         if (dr < 0) {
             _exit(4);
         }
-        if (one_plane && mod == DRM_FORMAT_MOD_LINEAR) {
+        /* virtio-gpu with virgl reads back on the GPU through the helper by design. */
+        const char *drv = drmtap_gpu_driver(ctx);
+        int virtio = drv && strstr(drv, "virtio") != NULL;
+        if (one_plane && mod == DRM_FORMAT_MOD_LINEAR && !virtio) {
             memset(&f, 0, sizeof(f));
             if (drmtap_grab_mapped(ctx, &f) < 0) {
                 _exit(5);
@@ -293,7 +296,7 @@ static void test_export_paths_load_no_egl(void) {
             }
         }
         drmtap_close(ctx);
-        _exit(one_plane && mod == DRM_FORMAT_MOD_LINEAR ? 0 : 3);
+        _exit(one_plane && mod == DRM_FORMAT_MOD_LINEAR && !virtio ? 0 : 3);
     }
     int st = 0;
     TEST_ASSERT(waitpid(pid, &st, 0) == pid && WIFEXITED(st));
@@ -314,7 +317,7 @@ static void test_export_paths_load_no_egl(void) {
     TEST_ASSERT(code != 2);   /* grab_mapped of one LINEAR plane mapped libEGL */
     printf("  PASS: grab_desc and grab_packet load no EGL%s\n",
            code == 0 ? ", nor grab_mapped of this one LINEAR screen plane"
-                     : " (not one LINEAR plane that is the screen, grab_mapped not checked)");
+                     : " (not one LINEAR screen plane, or virtio-gpu: grab_mapped not checked)");
 }
 int main(void) {
     printf("Running capture tests...\n");
