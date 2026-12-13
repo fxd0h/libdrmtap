@@ -7,8 +7,9 @@ Capture the screen at the kernel level: login screens, Wayland, headless — no 
 `grab_mapped()` returns 8-bit frames, 4 bytes per pixel: BGRA (`XRGB8888`) once
 converted, or a linear 8-bit scanout in its own order (`Frame::format()` says which,
 e.g. `XBGR8888` is R, G, B in memory). Tiled/compressed framebuffers are GPU-detiled,
-and **HDR10** scanouts (PQ/BT.2020) are tone-mapped to SDR when the connector
-reports HDR (PQ, or HLG since 0.6.2; a `P010` video plane needs the EGL backend). The CRTC `GAMMA_LUT` that KWin 6
+and **HDR** scanouts (BT.2020, PQ or since 0.6.2 HLG) are tone-mapped to SDR when the
+connector reports HDR; a `P010` video plane is decoded on the GPU and needs the EGL backend.
+The CRTC `GAMMA_LUT` that KWin 6
 programs in HDR is applied before the PQ decode, except when the CRTC also has a
 `DEGAMMA_LUT` or `CTM` set: then it is skipped and the colours can be off. Windows on their own
 planes are blended before the tone-map, like the display does (0.6.2), when the GL driver can
@@ -20,7 +21,8 @@ frame is the scanout as it is, in the format `Frame::format()` names.
 
 > **Verified here:** Intel Meteor Lake-P (`i915`, multi-display 4K, EGL
 > detiling), AMD RX560 (Polaris/gfx8), NVIDIA Jetson Orin Nano (`nvidia-drm`,
-> aarch64, Wayland), and `virtio_gpu` (QEMU/Parallels VMs).
+> aarch64, Wayland), and `virtio_gpu` (QEMU/Parallels VMs). 0.6.2 was measured on all
+> four before release (HLG and `P010` with synthetic buffers only).
 >
 > **Confirmed by outside testers, on their hardware:** AMD RX Vega 64 (gfx9, X11)
 > by GK-Gaming, and Intel Raptor Lake with a hybrid NVIDIA GPU (Ubuntu 26.04,
@@ -104,6 +106,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - **`crtc_refresh()`** (since 0.5.9): the exact refresh of the captured CRTC, in hertz, as the reduced fraction `(num, den)` of its current mode. A 59.94 Hz 1080p mode reads `(148352, 2475)` and a 23.976 Hz one `(296704, 12375)`, where `Display::refresh_hz` rounds to 60 and 24. No connector probe: once the CRTC is known it is one mode read, so it can be called again to follow a mode change. `None` when the CRTC has no mode (disabled); an `Err` when it cannot be read. On a context opened with `crtc_id` 0 the first call picks the CRTC a grab would pick, and with no CRTC to pick that is an `Err` (ENOENT), not `None`. Measured on i915: `(60, 1)` at 1920x1080@60, `(6750000, 112463)` (60.0197 Hz) at 1280x1024, `(131375, 4382)` (29.9806 Hz) at 3840x2160@30.
 - **`set_sdr_white()`** (since 0.6.2): the SDR white in nits that HDR -> SDR tone-mapping (PQ and HLG) maps to
   SDR 1.0, for compositors that dim SDR content in HDR (0 = the default 203 nits)
+- Old Intel without EGL: on i915 up to gen7 a tiled scanout can carry a bit-6 address swizzle
+  that the CPU detile does not undo. `grab_mapped()` in a process that captures directly reads
+  such a buffer through the GTT (0.6.2); a grab through `drmtap-helper` does not, so there it
+  needs EGL. Not measured on a machine that swizzles
 - **`Error::io_error()`** (since 0.5.7) — the error as an `io::Error` when it really is an errno.
   Not every negative return is one: `drmtap_drm_fd()` uses a bare `-1` as a sentinel, so that value
   answers `None` rather than being rendered as `EPERM`, an error nothing reported. The `code` field

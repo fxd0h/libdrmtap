@@ -6,6 +6,18 @@ the `libdrmtap` wrapper crate all share ONE version. 0.5.0 declared that move an
 did not complete it - the wrapper still shipped 0.3.4 pinned to a `-sys` range that
 could not reach 0.5.0 - so the shared line only actually holds from 0.5.1.
 
+## [0.6.3] - 2026-12-12
+
+Documentation only. The crates.io pages of both crates now say what 0.6.2 already does.
+
+### Docs
+
+- Both crate READMEs say where 0.6.2 was measured (HLG and `P010` with synthetic buffers only).
+- The `libdrmtap` README describes HDR as PQ or HLG instead of HDR10 with an aside, and both
+  crate READMEs give the bit-6 swizzle limitation of old Intel without EGL: the GTT read covers
+  a direct `grab_mapped()` and the convert CPU fallback, not a grab through `drmtap-helper`.
+- The `libdrmtap-sys` README names `drmtap_tonemap_hdr10()` and `drmtap_tonemap_hdr10_white()`.
+
 ## [0.6.2] - 2026-12-12
 
 HDR screens from KWin 6, and windows blended over them, now come out the way the display
@@ -1493,6 +1505,7 @@ entry point is additive and would not on its own have justified more than a patc
 - amdgpu EGL detile fix, privileged-helper hardening, and a batch of full-audit
   fixes.
 
+[0.6.3]: https://github.com/fxd0h/libdrmtap/releases/tag/v0.6.3
 [0.6.2]: https://github.com/fxd0h/libdrmtap/releases/tag/v0.6.2
 [0.6.1]: https://github.com/fxd0h/libdrmtap/releases/tag/v0.6.1
 [0.6.0]: https://github.com/fxd0h/libdrmtap/releases/tag/v0.6.0
