@@ -28,6 +28,13 @@ into the process that captures it, as in 0.6.1.
 - The flag that logs a missing `GET_TILING` once is atomic now; two contexts on two threads
   could race on it.
 
+### Docs
+
+- The header, the README and both crate READMEs say which calls load libEGL and libGLESv2.
+  The header used to name `drmtap_grab()` as the privileged call that never maps the GPU stack;
+  since 0.6.0 it does when it composes several planes, so the split section names
+  `drmtap_grab_desc()` and `drmtap_grab_packet()` instead.
+
 ### Tests
 
 - A unit test pins the order of the decision: no EGL probe unless the buffer is swizzled. It

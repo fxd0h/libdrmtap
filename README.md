@@ -469,6 +469,19 @@ Every existing project is either a complete application, a plugin, or PipeWire-b
 └─────────────────────────────────────────────────┘
 ```
 
+### Which calls load the GPU stack
+
+libEGL and libGLESv2 are dlopened on first use, so a process maps them only when a call needs
+the GPU. A privileged exporter that uses only the first row never loads them.
+
+| Calls | Load libEGL / libGLESv2 |
+|---|---|
+| `drmtap_grab_desc()`, `drmtap_grab_packet()` | Never |
+| `drmtap_grab()` | Only to compose a screen of several planes |
+| `drmtap_grab_mapped()`, `drmtap_grab_mapped_fast()` | For a tiled or compressed scanout, a framebuffer without a modifier, several planes, or one plane scaled or smaller than the screen. Never for one LINEAR plane that is the screen (0.6.2 and 0.6.3 did on i915, fixed in 0.6.4) |
+| `drmtap_convert_dmabuf()`, `drmtap_convert_packet()` | Yes, unless `DRMTAP_NO_EGL=1` |
+| Any call in a setuid, setgid or file-capability process | Never (the library refuses to load them there) |
+
 ### GPU Detiling Strategy
 
 libdrmtap uses a **dual-path** approach for GPU-tiled framebuffers:

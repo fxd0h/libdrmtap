@@ -115,6 +115,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   answers `None` rather than being rendered as `EPERM`, an error nothing reported. The `code` field
   is unchanged
 
+## Which calls load the GPU stack
+
+libEGL and libGLESv2 are dlopened on first use. `grab_desc()` never loads them. `grab()` loads
+them only to compose a screen of several planes. `grab_mapped()` loads them for a tiled or
+compressed scanout, several planes or one plane that is not the screen as it is, and never for
+one LINEAR plane that is the screen (0.6.2 and 0.6.3 did on i915, fixed in 0.6.4). A setuid,
+setgid or file-capability process never loads them.
+
 ## Optional features
 
 - **`drm-fourcc`** — adds `Frame::drm_format()` and `DmabufDesc::drm_format()`, returning

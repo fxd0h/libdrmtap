@@ -13,7 +13,7 @@
  * The EXPORTER (the parent here; a privileged service in production) captures
  * every lit plane of the CRTC with drmtap_grab_packet() and sends the packet over
  * a unix socket: the bytes as the message, the DMA-BUF fds as SCM_RIGHTS. It does
- * not look inside the packet. The CONVERTER (the child; an unprivileged process
+ * not look inside the packet, and drmtap_grab_packet() never loads libEGL here. The CONVERTER (the child; an unprivileged process
  * in production) receives both and calls drmtap_convert_packet(), which composes
  * the planes into one CRTC-sized XRGB8888 frame on its render node.
  *
