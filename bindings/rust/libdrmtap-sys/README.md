@@ -17,7 +17,8 @@ libdrmtap captures screen contents at the kernel level using DRM/KMS APIs. Unlik
 > 3840x2160, EGL detiling of the tiled/compressed framebuffer), AMD RX560
 > (Polaris/gfx8, tiled `XR30`), NVIDIA Jetson Orin Nano (`nvidia-drm`, aarch64,
 > Wayland), and `virtio_gpu` (QEMU/Parallels VMs). 0.6.2 was measured on all four
-> before release (HLG and `P010` with synthetic buffers only).
+> before release (HLG and `P010` with synthetic buffers only). 0.6.4 on Meteor Lake: one
+> `drmtap_grab_mapped()` of a linear scanout maps no libEGL (10 mappings with 0.6.3).
 >
 > **Confirmed by outside testers, on their hardware:** AMD RX Vega 64 (gfx9, X11)
 > by GK-Gaming, and Intel Raptor Lake with a hybrid NVIDIA GPU (Ubuntu 26.04,
@@ -86,10 +87,13 @@ the SDR white as an argument) tone-map a PQ buffer the caller already has.
 
 Which calls load libEGL and libGLESv2 (dlopened on first use): never `drmtap_grab_desc()` or
 `drmtap_grab_packet()`; `drmtap_grab()` only to compose several planes; `drmtap_grab_mapped()`
-and `_fast()` for a tiled or compressed scanout, several planes or one plane that is not the
-screen as it is, never for one LINEAR plane that is the screen (0.6.2 and 0.6.3 did on i915,
-fixed in 0.6.4); the convert calls always, unless `DRMTAP_NO_EGL=1`. A privileged exporter
-that uses only `grab_desc` / `grab_packet` never maps the GPU stack.
+and `_fast()` for a tiled or compressed scanout, a framebuffer without a modifier, several
+planes or one plane that is not the screen as it is, not for one LINEAR plane that is the
+screen (0.6.2 and 0.6.3 did on i915, fixed in 0.6.4) except through the helper on a virgl
+virtio-gpu and in `_fast()` when the buffer cannot be CPU-mapped; the convert calls always.
+`DRMTAP_NO_EGL=1` keeps every call from loading them, and a setuid, setgid or file-capability
+process never loads them. A privileged exporter that uses only `grab_desc` / `grab_packet`
+never maps the GPU stack.
 
 On i915 up to gen7 a tiled scanout can carry a bit-6 address swizzle that the CPU detile
 does not undo. Since 0.6.2 `drmtap_grab_mapped()` in a process that captures directly, and

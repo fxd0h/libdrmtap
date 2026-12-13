@@ -119,6 +119,10 @@ println!("{}x{} pixels captured", frame.width(), frame.height());
 > and virtio: the same pixels as 0.6.1 (the Orin had no monitor, its `DP-1` was
 > forced on through sysfs).
 >
+> 0.6.4 was measured on Meteor Lake (the change is on the i915 path): libEGL mappings in
+> the capturing process after one `drmtap_grab_mapped()` of a linear scanout, 0 (10 with
+> 0.6.3).
+>
 > **Confirmed by outside testers, on their hardware and not ours:**
 > - **AMD RX Vega 64** (gfx9), X11, modifier `0x200000004801a01`, unprivileged via
 >   the helper — GK-Gaming, 2026-07-29
@@ -478,9 +482,11 @@ the GPU. A privileged exporter that uses only the first row never loads them.
 |---|---|
 | `drmtap_grab_desc()`, `drmtap_grab_packet()` | Never |
 | `drmtap_grab()` | Only to compose a screen of several planes |
-| `drmtap_grab_mapped()`, `drmtap_grab_mapped_fast()` | For a tiled or compressed scanout, a framebuffer without a modifier, several planes, or one plane scaled or smaller than the screen. Never for one LINEAR plane that is the screen (0.6.2 and 0.6.3 did on i915, fixed in 0.6.4) |
-| `drmtap_convert_dmabuf()`, `drmtap_convert_packet()` | Yes, unless `DRMTAP_NO_EGL=1` |
+| `drmtap_grab_mapped()`, `drmtap_grab_mapped_fast()` | For a tiled or compressed scanout, a framebuffer without a modifier, several planes, or one plane scaled or smaller than the screen. Not for one LINEAR plane that is the screen (0.6.2 and 0.6.3 did on i915, fixed in 0.6.4), except through `drmtap-helper` on a virtio-gpu with virgl, and in `drmtap_grab_mapped_fast()` when the buffer cannot be CPU-mapped |
+| `drmtap_convert_dmabuf()`, `drmtap_convert_packet()` | Always |
 | Any call in a setuid, setgid or file-capability process | Never (the library refuses to load them there) |
+
+`DRMTAP_NO_EGL=1` keeps every call from loading them.
 
 ### GPU Detiling Strategy
 
