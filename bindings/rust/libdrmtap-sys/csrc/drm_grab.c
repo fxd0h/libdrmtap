@@ -317,6 +317,19 @@ static void read_hdr_metadata_direct(drmtap_ctx *ctx, uint32_t crtc_id) {
     }
     read_crtc_gamma_lut(ctx, crtc_id);
 }
+/* The two questions drmtap_intel_gtt_wanted asks for a mapped grab. */
+struct gtt_probe {
+    drmtap_ctx *ctx;
+    uint32_t handle;
+};
+static int gtt_probe_swizzled(const void *arg) {
+    const struct gtt_probe *p = arg;
+    return drmtap_intel_bo_swizzled(p->ctx, p->ctx->drm_fd, p->handle) == 1;
+}
+static int gtt_probe_egl(const void *arg) {
+    const struct gtt_probe *p = arg;
+    return drmtap_gpu_egl_available(p->ctx);
+}
 /* A context opened with crtc_id 0 captures the first CRTC that has a mode. It is chosen
  * once and kept in ctx->crtc_id, so every later call answers for the same CRTC. */
 static uint32_t select_first_active_crtc(drmtap_ctx *ctx) {
@@ -2146,17 +2159,18 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
         }
 
         /* i915 with bit-6 swizzle and no EGL to detile on the GPU: read through
-         * the GTT so the fence detiles and unswizzles, see
-         * drmtap_intel_gtt_map_if_swizzled. With EGL the GPU detile is right and
-         * faster than an uncached aperture read. */
+         * the GTT so the fence detiles and unswizzles. With EGL the GPU detile is
+         * right and faster than an uncached aperture read. The order is in
+         * drmtap_intel_gtt_wanted: a buffer that is not swizzled (every linear
+         * scanout) never probes EGL, so this path loads no GPU userspace for it. */
         int gtt_linear = 0;
+        struct gtt_probe gp = { ctx, fb2->handles[0] };
         if (mapped == MAP_FAILED && drmtap_gpu_intel_match(ctx->driver_name) &&
-            !drmtap_gpu_egl_available(ctx)) {
+            drmtap_intel_gtt_wanted(gtt_probe_swizzled, gtt_probe_egl, &gp)) {
             void *g = NULL;
             size_t glen = 0;
-            int gr = drmtap_intel_gtt_map_if_swizzled(ctx, ctx->drm_fd, fb2->handles[0],
-                                                      (size_t)fb2->offsets[0] + size,
-                                                      &g, &glen);
+            int gr = drmtap_intel_gtt_map(ctx, ctx->drm_fd, fb2->handles[0],
+                                          (size_t)fb2->offsets[0] + size, &g, &glen);
             if (gr < 0) {
                 ret = gr;
                 goto cleanup;

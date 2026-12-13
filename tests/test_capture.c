@@ -20,6 +20,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <unistd.h>
+#include <sys/wait.h>
+#include <drm_fourcc.h>
 
 #include "drmtap.h"
 
@@ -220,10 +223,82 @@ static void test_cursor_capture(void) {
     drmtap_close(ctx);
 }
 
+/* The export paths (grab, grab_desc, grab_packet) never load the GPU userspace
+ * into the capturing process: RustDesk runs them in its root service and relies on
+ * it. On a linear scanout grab_mapped does not either (0.6.2 broke that on i915,
+ * libdrmtap#86). Run in a child, before any other test maps libEGL here. */
+static int egl_maps(void) {
+    FILE *f = fopen("/proc/self/maps", "r");
+    char line[512];
+    int n = 0;
+    if (!f) {
+        return -1;
+    }
+    while (fgets(line, sizeof(line), f)) {
+        if (strstr(line, "libEGL") || strstr(line, "libGLESv2")) {
+            n++;
+        }
+    }
+    fclose(f);
+    return n;
+}
+static void test_export_paths_load_no_egl(void) {
+    pid_t pid = fork();
+    TEST_ASSERT(pid >= 0);
+    if (pid == 0) {
+        drmtap_config cfg = {0};
+        drmtap_ctx *ctx = drmtap_open(&cfg);
+        if (!ctx) {
+            _exit(77);
+        }
+        drmtap_frame_info f;
+        memset(&f, 0, sizeof(f));
+        if (drmtap_grab(ctx, &f) >= 0) {
+            drmtap_frame_release(ctx, &f);
+        }
+        drmtap_dmabuf_desc d;
+        memset(&d, 0, sizeof(d));
+        memset(&f, 0, sizeof(f));
+        int dr = drmtap_grab_desc(ctx, &d, &f);
+        uint64_t mod = d.modifier;
+        if (dr >= 0) {
+            drmtap_frame_release(ctx, &f);
+        }
+        drmtap_packet p;
+        memset(&p, 0, sizeof(p));
+        if (drmtap_grab_packet(ctx, &p) >= 0) {
+            drmtap_packet_release(&p);
+        }
+        if (egl_maps() != 0) {
+            _exit(1);
+        }
+        if (dr >= 0 && mod == DRM_FORMAT_MOD_LINEAR) {
+            memset(&f, 0, sizeof(f));
+            (void)drmtap_grab_mapped(ctx, &f);
+            if (egl_maps() != 0) {
+                _exit(2);
+            }
+        }
+        drmtap_close(ctx);
+        _exit(dr >= 0 && mod == DRM_FORMAT_MOD_LINEAR ? 0 : 3);
+    }
+    int st = 0;
+    TEST_ASSERT(waitpid(pid, &st, 0) == pid && WIFEXITED(st));
+    int code = WEXITSTATUS(st);
+    if (code == 77) {
+        printf("  SKIP: no capture device for the EGL check\n");
+        return;
+    }
+    TEST_ASSERT(code != 1);   /* grab, grab_desc or grab_packet mapped libEGL */
+    TEST_ASSERT(code != 2);   /* grab_mapped of a linear scanout mapped libEGL */
+    printf("  PASS: export paths load no EGL%s\n",
+           code == 0 ? ", nor grab_mapped of this linear scanout" : " (scanout not linear)");
+}
 int main(void) {
     printf("Running capture tests...\n");
     test_grab_null_safety();
     test_frame_release_null_safety();
+    test_export_paths_load_no_egl();
     test_grab_real_capture();
     test_cursor_capture();
     printf("All capture tests passed!\n");

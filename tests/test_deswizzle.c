@@ -22,6 +22,7 @@
 
 #include <drm_fourcc.h>
 #include "drmtap.h"
+#include "drmtap_internal.h"
 
 #define TEST_ASSERT(cond) do { \
     if (!(cond)) { \
@@ -393,9 +394,28 @@ static void test_deswizzle_refuses_a_stride_narrower_than_a_row(void) {
     printf("  PASS: deswizzle refuses a stride narrower than a row\n");
 }
 
+/* drmtap_intel_gtt_wanted: the EGL probe loads libEGL and the GPU driver into the
+ * calling process (in RustDesk, the root service), so it must run only for a buffer
+ * that is swizzled. A linear or unswizzled buffer never reaches it. */
+static int g_swz, g_egl, g_swz_calls, g_egl_calls;
+static int fake_swizzled(const void *a) { (void)a; g_swz_calls++; return g_swz; }
+static int fake_egl(const void *a) { (void)a; g_egl_calls++; return g_egl; }
+static void test_gtt_wanted_order(void) {
+    for (int swz = 0; swz < 2; swz++) {
+        for (int egl = 0; egl < 2; egl++) {
+            g_swz = swz; g_egl = egl; g_swz_calls = g_egl_calls = 0;
+            int w = drmtap_intel_gtt_wanted(fake_swizzled, fake_egl, NULL);
+            TEST_ASSERT(g_swz_calls == 1);
+            TEST_ASSERT(g_egl_calls == (swz ? 1 : 0));   /* no EGL probe unless swizzled */
+            TEST_ASSERT(w == (swz && !egl));
+        }
+    }
+    printf("  PASS: GTT decision asks GET_TILING first, EGL only for a swizzled buffer\n");
+}
 int main(void) {
     printf("Running deswizzle/conversion tests...\n");
     test_deswizzle_null_safety();
+    test_gtt_wanted_order();
     test_deswizzle_linear();
     test_deswizzle_intel_x_tiled_roundtrip();
     test_deswizzle_nvidia_x_tiled_roundtrip();

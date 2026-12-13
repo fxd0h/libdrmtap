@@ -32,6 +32,7 @@
 #include <stdlib.h>
 #include <errno.h>
 #include <stdint.h>
+#include <stdatomic.h>
 #include <sys/mman.h>
 #include <xf86drm.h>
 /* i915_drm.h has a zero-size array further down, which -Wpedantic rejects. */
@@ -136,20 +137,18 @@ int drmtap_gpu_intel_process(drmtap_ctx *ctx, void *data,
  * the buffer needs nothing special (no fences on this GPU, linear, or no
  * swizzle), or a negative errno with an error set when it is swizzled and the
  * GTT mapping cannot be used. */
-int drmtap_intel_gtt_map_if_swizzled(drmtap_ctx *ctx, int drm_fd, uint32_t handle,
-                                     size_t len, void **out, size_t *map_len) {
-    *out = NULL;
-    *map_len = 0;
-    if (drm_fd < 0 || handle == 0 || len == 0) {
+/* Logged once per process, from any thread. */
+static atomic_int g_no_tiling_logged;
+
+int drmtap_intel_bo_swizzled(drmtap_ctx *ctx, int drm_fd, uint32_t handle) {
+    if (drm_fd < 0 || handle == 0) {
         return 0;
     }
     struct drm_i915_gem_get_tiling gt;
     memset(&gt, 0, sizeof(gt));
     gt.handle = handle;
     if (drmIoctl(drm_fd, DRM_IOCTL_I915_GEM_GET_TILING, &gt) != 0) {
-        static int no_tiling_logged;
-        if (!no_tiling_logged) {
-            no_tiling_logged = 1;
+        if (atomic_exchange(&g_no_tiling_logged, 1) == 0) {
             drmtap_debug_log(ctx, "intel: GET_TILING unsupported (%s), no swizzle check",
                              strerror(errno));
         }
@@ -160,8 +159,28 @@ int drmtap_intel_gtt_map_if_swizzled(drmtap_ctx *ctx, int drm_fd, uint32_t handl
          gt.phys_swizzle_mode == I915_BIT_6_SWIZZLE_NONE)) {
         return 0;
     }
-    drmtap_debug_log(ctx, "intel: tiling %u, bit-6 swizzle %u (phys %u), reading through the GTT",
+    drmtap_debug_log(ctx, "intel: tiling %u, bit-6 swizzle %u (phys %u)",
                      gt.tiling_mode, gt.swizzle_mode, gt.phys_swizzle_mode);
+    return 1;
+}
+
+int drmtap_intel_gtt_wanted(int (*swizzled)(const void *), int (*egl_available)(const void *),
+                            const void *arg) {
+    /* GET_TILING first: the EGL probe loads libEGL and the GPU driver into this
+     * process, and a buffer that is not swizzled never needs the GTT read. */
+    if (!swizzled(arg)) {
+        return 0;
+    }
+    return !egl_available(arg);
+}
+
+int drmtap_intel_gtt_map(drmtap_ctx *ctx, int drm_fd, uint32_t handle,
+                         size_t len, void **out, size_t *map_len) {
+    *out = NULL;
+    *map_len = 0;
+    if (drm_fd < 0 || handle == 0 || len == 0) {
+        return 0;
+    }
     /* A GTT fault on a snooped (cached) object is a SIGBUS, and the buffer may come
      * from an untrusted peer. A scanout is always uncached, so require that. */
     struct drm_i915_gem_caching gc;
@@ -178,9 +197,8 @@ int drmtap_intel_gtt_map_if_swizzled(drmtap_ctx *ctx, int drm_fd, uint32_t handl
     mg.handle = handle;
     if (drmIoctl(drm_fd, DRM_IOCTL_I915_GEM_MMAP_GTT, &mg) != 0) {
         int e = errno;
-        drmtap_set_error(ctx, "intel: bit-6 swizzled tiled scanout (swizzle %u, phys %u) "
-                         "and the GTT mapping failed: %s; a CPU detile would be garbage",
-                         gt.swizzle_mode, gt.phys_swizzle_mode, strerror(e));
+        drmtap_set_error(ctx, "intel: bit-6 swizzled tiled scanout and the GTT mapping "
+                         "failed: %s; a CPU detile would be garbage", strerror(e));
         return e ? -e : -EIO;
     }
     void *p = mmap(NULL, len, PROT_READ, MAP_SHARED, drm_fd, (off_t)mg.offset);
@@ -206,4 +224,14 @@ int drmtap_intel_gtt_map_if_swizzled(drmtap_ctx *ctx, int drm_fd, uint32_t handl
     *out = p;
     *map_len = len;
     return 1;
+}
+
+int drmtap_intel_gtt_map_if_swizzled(drmtap_ctx *ctx, int drm_fd, uint32_t handle,
+                                     size_t len, void **out, size_t *map_len) {
+    *out = NULL;
+    *map_len = 0;
+    if (len == 0 || drmtap_intel_bo_swizzled(ctx, drm_fd, handle) != 1) {
+        return 0;
+    }
+    return drmtap_intel_gtt_map(ctx, drm_fd, handle, len, out, map_len);
 }

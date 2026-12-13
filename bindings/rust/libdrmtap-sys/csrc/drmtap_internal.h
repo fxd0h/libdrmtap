@@ -415,6 +415,15 @@ int drmtap_gpu_intel_process(drmtap_ctx *ctx, void *data,
                              uint64_t modifier);
 int drmtap_intel_gtt_map_if_swizzled(drmtap_ctx *ctx, int drm_fd, uint32_t handle,
                                      size_t len, void **out, size_t *map_len);
+/* 1 when the buffer behind handle is tiled with a bit-6 swizzle (GET_TILING), else 0.
+ * Loads nothing; the GTT read and its checks are drmtap_intel_gtt_map(). */
+int drmtap_intel_bo_swizzled(drmtap_ctx *ctx, int drm_fd, uint32_t handle);
+int drmtap_intel_gtt_map(drmtap_ctx *ctx, int drm_fd, uint32_t handle,
+                         size_t len, void **out, size_t *map_len);
+/* Whether a mapped grab needs the GTT read: swizzled(arg) first, and only then
+ * egl_available(arg), so a buffer that is not swizzled never loads libEGL. */
+int drmtap_intel_gtt_wanted(int (*swizzled)(const void *), int (*egl_available)(const void *),
+                            const void *arg);
 
 /* GPU backend: AMD amdgpu (gpu_amd.c) */
 int drmtap_gpu_amd_match(const char *driver);
