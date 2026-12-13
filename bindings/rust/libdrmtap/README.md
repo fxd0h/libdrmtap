@@ -121,9 +121,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - Rust 1.66 or newer (`std::os::fd`, which the frame's descriptor accessors are built on). Declared
   as `rust-version`, so an older toolchain says so instead of failing on a type
-- Linux with DRM/KMS (kernel 5.7+ for the tiled/modifier path, which needs
-  `GETFB2`; Ubuntu 20.04 has it backported to its 5.4; linear/VM framebuffers
-  work on older kernels)
+- Linux with DRM/KMS, kernel 5.7+: capture calls `GETFB2` for every framebuffer,
+  linear ones included (Ubuntu 20.04 has it backported to its 5.4)
 - A C compiler and the development packages `libdrmtap-sys` builds against. On
   Debian/Ubuntu: `libdrm-dev libegl-dev libgles2-mesa-dev libseccomp-dev
   libcap-dev`. libdrm, libseccomp and libcap are linked.

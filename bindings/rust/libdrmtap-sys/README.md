@@ -34,9 +34,8 @@ libdrmtap captures screen contents at the kernel level using DRM/KMS APIs. Unlik
 
 ## Requirements
 
-- Linux with DRM/KMS support (kernel 5.7+ for the tiled/modifier framebuffer
-  path, which needs `GETFB2`; Ubuntu 20.04 has it backported to its 5.4;
-  linear/VM framebuffers work on older kernels)
+- Linux with DRM/KMS support, kernel 5.7+: capture calls `GETFB2` for every
+  framebuffer, linear ones included (Ubuntu 20.04 has it backported to its 5.4)
 - A C compiler — the embedded C sources are compiled statically at build time.
   There is **no** system `libdrmtap` install, `meson install`, or `pkg-config`
   lookup of a shared library.
