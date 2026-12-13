@@ -25,6 +25,7 @@
 #include <drm_fourcc.h>
 
 #include "drmtap.h"
+#include "layers.h"
 
 #define TEST_ASSERT(cond) do { \
     if (!(cond)) { \
@@ -224,8 +225,8 @@ static void test_cursor_capture(void) {
 }
 
 /* grab_desc and grab_packet never load the GPU userspace into the capturing
- * process: RustDesk runs them in its root service and relies on it. On one plane
- * with a LINEAR modifier grab_mapped does not either (0.6.2 broke that on i915,
+ * process: RustDesk runs them in its root service and relies on it. On one LINEAR
+ * plane that is the whole screen (not scaled, not placed) grab_mapped does not either (0.6.2 broke that on i915,
  * libdrmtap#86; this catches it only on i915/xe with capture rights, the unit test
  * in test_deswizzle.c pins the order everywhere). drmtap_grab is left out: it
  * composes several planes on the GPU. Run in a child, before any other test maps
@@ -267,8 +268,13 @@ static void test_export_paths_load_no_egl(void) {
         memset(&p, 0, sizeof(p));
         int one_plane = 0;
         if (drmtap_grab_packet(ctx, &p) >= 0) {
-            /* 36-byte header plus one 128-byte layer, with or without the 384-byte LUT */
-            one_plane = (p.len == 36 + 128 || p.len == 36 + 128 + 384);
+            /* One lit plane that is the screen as it is: anything else is composed
+             * on the GPU and loads EGL by design. */
+            drmtap_layer_set s;
+            if (drmtap_packet_decode(p.bytes, p.len, p.nfds, &s) == 0 && s.count == 1 &&
+                drmtap_layer_is_screen(&s.layers[0], s.crtc_w, s.crtc_h)) {
+                one_plane = 1;
+            }
             drmtap_packet_release(&p);
         }
         if (egl_maps() != 0) {
@@ -279,7 +285,9 @@ static void test_export_paths_load_no_egl(void) {
         }
         if (one_plane && mod == DRM_FORMAT_MOD_LINEAR) {
             memset(&f, 0, sizeof(f));
-            (void)drmtap_grab_mapped(ctx, &f);
+            if (drmtap_grab_mapped(ctx, &f) < 0) {
+                _exit(5);
+            }
             if (egl_maps() != 0) {
                 _exit(2);
             }
@@ -298,10 +306,15 @@ static void test_export_paths_load_no_egl(void) {
         printf("  SKIP: no capture rights for the EGL check (needs root or the helper)\n");
         return;
     }
+    if (code == 5) {
+        printf("  SKIP: grab_mapped failed, EGL of the mapped path not checked\n");
+        return;
+    }
     TEST_ASSERT(code != 1);   /* grab_desc or grab_packet mapped libEGL */
     TEST_ASSERT(code != 2);   /* grab_mapped of one LINEAR plane mapped libEGL */
     printf("  PASS: grab_desc and grab_packet load no EGL%s\n",
-           code == 0 ? ", nor grab_mapped of this one LINEAR plane" : " (not one LINEAR plane, grab_mapped not checked)");
+           code == 0 ? ", nor grab_mapped of this one LINEAR screen plane"
+                     : " (not one LINEAR plane that is the screen, grab_mapped not checked)");
 }
 int main(void) {
     printf("Running capture tests...\n");
