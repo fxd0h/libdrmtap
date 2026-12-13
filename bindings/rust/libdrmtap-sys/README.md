@@ -84,6 +84,13 @@ render to an FP16 or RGB10_A2 target (0.6.2).
 Without a context, `drmtap_tonemap_hdr10()` and `drmtap_tonemap_hdr10_white()` (0.6.2, with
 the SDR white as an argument) tone-map a PQ buffer the caller already has.
 
+Which calls load libEGL and libGLESv2 (dlopened on first use): never `drmtap_grab_desc()` or
+`drmtap_grab_packet()`; `drmtap_grab()` only to compose several planes; `drmtap_grab_mapped()`
+and `_fast()` for a tiled or compressed scanout, several planes or one plane that is not the
+screen as it is, never for one LINEAR plane that is the screen (0.6.2 and 0.6.3 did on i915,
+fixed in 0.6.4); the convert calls always, unless `DRMTAP_NO_EGL=1`. A privileged exporter
+that uses only `grab_desc` / `grab_packet` never maps the GPU stack.
+
 On i915 up to gen7 a tiled scanout can carry a bit-6 address swizzle that the CPU detile
 does not undo. Since 0.6.2 `drmtap_grab_mapped()` in a process that captures directly, and
 the CPU fallback of `drmtap_convert_dmabuf()` / `drmtap_convert_packet()`, read such a buffer

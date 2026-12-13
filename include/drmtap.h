@@ -408,16 +408,28 @@ int drmtap_frame_owns_data(const drmtap_frame_info *frame);
  * GPU detile/convert in DIFFERENT processes, so the EGL/GLES and vendor GPU
  * driver stack never load into the privileged one.
  *
- *   privileged side:   drmtap_open() + drmtap_grab()  -> dma_buf_fd + metadata
- *                      (minimal DRM ops only; libEGL/libGLESv2 are dlopen'd
- *                       lazily on first convert, so a process that never
- *                       converts never maps the GPU stack at all)
+ *   privileged side:   drmtap_open() + drmtap_grab_desc() or drmtap_grab_packet()
+ *                      -> dma_buf fds + metadata (minimal DRM ops only; libEGL and
+ *                       libGLESv2 are dlopen'd lazily, and these two calls never
+ *                       reach them, so the GPU stack never maps here)
  *   unprivileged side: drmtap_open_render() + drmtap_convert_dmabuf()
  *                      (imports the fd, EGL-detiles, converts to linear RGBA)
  *
  * The fd + metadata are carried between the two processes by the caller
  * (e.g. over a unix socket with SCM_RIGHTS) — libdrmtap does not impose a
  * wire format.
+ *
+ * Which calls load libEGL/libGLESv2 into the calling process:
+ *   never:  drmtap_grab_desc(), drmtap_grab_packet(), and every call in a setuid,
+ *           setgid or file-capability process;
+ *   when the frame needs the GPU:  drmtap_grab() (a screen of several planes,
+ *           composed), drmtap_grab_mapped() and drmtap_grab_mapped_fast() (a tiled
+ *           or compressed scanout, a framebuffer without a modifier, several
+ *           planes, or one plane scaled or smaller than the screen); one plane
+ *           with a LINEAR modifier that is the screen never loads it (0.6.2 and
+ *           0.6.3 did on i915, fixed in 0.6.4);
+ *   always: drmtap_convert_dmabuf() and drmtap_convert_packet(), unless
+ *           DRMTAP_NO_EGL is set.
  *
  * Since 0.6.0 the packet API further down (drmtap_grab_packet() +
  * drmtap_convert_packet()) is the split capture that also covers a scanout made of
