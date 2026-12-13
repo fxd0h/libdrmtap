@@ -223,10 +223,13 @@ static void test_cursor_capture(void) {
     drmtap_close(ctx);
 }
 
-/* The export paths (grab, grab_desc, grab_packet) never load the GPU userspace
- * into the capturing process: RustDesk runs them in its root service and relies on
- * it. On a linear scanout grab_mapped does not either (0.6.2 broke that on i915,
- * libdrmtap#86). Run in a child, before any other test maps libEGL here. */
+/* grab_desc and grab_packet never load the GPU userspace into the capturing
+ * process: RustDesk runs them in its root service and relies on it. On one plane
+ * with a LINEAR modifier grab_mapped does not either (0.6.2 broke that on i915,
+ * libdrmtap#86; this catches it only on i915/xe with capture rights, the unit test
+ * in test_deswizzle.c pins the order everywhere). drmtap_grab is left out: it
+ * composes several planes on the GPU. Run in a child, before any other test maps
+ * libEGL here. */
 static int egl_maps(void) {
     FILE *f = fopen("/proc/self/maps", "r");
     char line[512];
@@ -252,10 +255,6 @@ static void test_export_paths_load_no_egl(void) {
             _exit(77);
         }
         drmtap_frame_info f;
-        memset(&f, 0, sizeof(f));
-        if (drmtap_grab(ctx, &f) >= 0) {
-            drmtap_frame_release(ctx, &f);
-        }
         drmtap_dmabuf_desc d;
         memset(&d, 0, sizeof(d));
         memset(&f, 0, sizeof(f));
@@ -266,13 +265,19 @@ static void test_export_paths_load_no_egl(void) {
         }
         drmtap_packet p;
         memset(&p, 0, sizeof(p));
+        int one_plane = 0;
         if (drmtap_grab_packet(ctx, &p) >= 0) {
+            /* 36-byte header plus one 128-byte layer, with or without the 384-byte LUT */
+            one_plane = (p.len == 36 + 128 || p.len == 36 + 128 + 384);
             drmtap_packet_release(&p);
         }
         if (egl_maps() != 0) {
             _exit(1);
         }
-        if (dr >= 0 && mod == DRM_FORMAT_MOD_LINEAR) {
+        if (dr < 0) {
+            _exit(4);
+        }
+        if (one_plane && mod == DRM_FORMAT_MOD_LINEAR) {
             memset(&f, 0, sizeof(f));
             (void)drmtap_grab_mapped(ctx, &f);
             if (egl_maps() != 0) {
@@ -280,7 +285,7 @@ static void test_export_paths_load_no_egl(void) {
             }
         }
         drmtap_close(ctx);
-        _exit(dr >= 0 && mod == DRM_FORMAT_MOD_LINEAR ? 0 : 3);
+        _exit(one_plane && mod == DRM_FORMAT_MOD_LINEAR ? 0 : 3);
     }
     int st = 0;
     TEST_ASSERT(waitpid(pid, &st, 0) == pid && WIFEXITED(st));
@@ -289,10 +294,14 @@ static void test_export_paths_load_no_egl(void) {
         printf("  SKIP: no capture device for the EGL check\n");
         return;
     }
-    TEST_ASSERT(code != 1);   /* grab, grab_desc or grab_packet mapped libEGL */
-    TEST_ASSERT(code != 2);   /* grab_mapped of a linear scanout mapped libEGL */
-    printf("  PASS: export paths load no EGL%s\n",
-           code == 0 ? ", nor grab_mapped of this linear scanout" : " (scanout not linear)");
+    if (code == 4) {
+        printf("  SKIP: no capture rights for the EGL check (needs root or the helper)\n");
+        return;
+    }
+    TEST_ASSERT(code != 1);   /* grab_desc or grab_packet mapped libEGL */
+    TEST_ASSERT(code != 2);   /* grab_mapped of one LINEAR plane mapped libEGL */
+    printf("  PASS: grab_desc and grab_packet load no EGL%s\n",
+           code == 0 ? ", nor grab_mapped of this one LINEAR plane" : " (not one LINEAR plane, grab_mapped not checked)");
 }
 int main(void) {
     printf("Running capture tests...\n");

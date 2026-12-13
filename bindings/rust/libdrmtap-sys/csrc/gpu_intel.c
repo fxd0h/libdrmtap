@@ -132,11 +132,7 @@ int drmtap_gpu_intel_process(drmtap_ctx *ctx, void *data,
  * does not undo the swap, so its output is garbage with no error. A GTT mapping
  * reads through a fence, which detiles and unswizzles in hardware, so the bytes
  * come out linear.
- *
- * Returns 1 with *out mapped (linear, munmap(*out, *map_len) when done), 0 when
- * the buffer needs nothing special (no fences on this GPU, linear, or no
- * swizzle), or a negative errno with an error set when it is swizzled and the
- * GTT mapping cannot be used. */
+ */
 /* Logged once per process, from any thread. */
 static atomic_int g_no_tiling_logged;
 
@@ -226,6 +222,10 @@ int drmtap_intel_gtt_map(drmtap_ctx *ctx, int drm_fd, uint32_t handle,
     return 1;
 }
 
+/* Returns 1 with *out mapped (linear, munmap(*out, *map_len) when done), 0 when
+ * the buffer needs nothing special (no fences on this GPU, linear, or no
+ * swizzle), or a negative errno with an error set when it is swizzled and the
+ * GTT mapping cannot be used. */
 int drmtap_intel_gtt_map_if_swizzled(drmtap_ctx *ctx, int drm_fd, uint32_t handle,
                                      size_t len, void **out, size_t *map_len) {
     *out = NULL;
