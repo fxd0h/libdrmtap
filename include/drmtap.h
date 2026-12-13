@@ -340,8 +340,9 @@ int drmtap_grab_mapped(drmtap_ctx *ctx, drmtap_frame_info *frame);
  * is possible.
  *
  * This path has no bit-6 swizzle check: on i915 up to gen7 without EGL a swizzled
- * tiled scanout comes out wrong with no error. drmtap_grab_mapped() reads such a
- * buffer through the GTT (0.6.2).
+ * tiled scanout comes out wrong with no error. drmtap_grab_mapped() in a process
+ * that captures directly (not through drmtap-helper) reads such a buffer through
+ * the GTT (0.6.2).
  *
  * The returned frame->data pointer is valid until the NEXT call to this
  * function OR until drmtap_close(). Do NOT call drmtap_frame_release()

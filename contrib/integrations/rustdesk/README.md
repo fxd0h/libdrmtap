@@ -58,9 +58,8 @@ The upstream PR above has the full, current backend.
 
 ## Requirements
 
-- Linux with DRM/KMS (kernel 5.7+ for the tiled/modifier framebuffer path, which
-  needs `GETFB2`; Ubuntu 20.04 has it backported to its 5.4; linear/VM framebuffers
-  work on older kernels)
+- Linux with DRM/KMS, kernel 5.7+: the capture path calls `GETFB2` for every
+  framebuffer, linear ones included (Ubuntu 20.04 has it backported to its 5.4)
 - `CAP_SYS_ADMIN` or the `drmtap-helper` setcap binary for GPU access (the helper
   is built automatically by `libdrmtap-sys`). A file capability on the consumer
   binary itself gets no GPU detile since 0.5.10
