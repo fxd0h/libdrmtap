@@ -8,7 +8,8 @@ could not reach 0.5.0 - so the shared line only actually holds from 0.5.1.
 
 ## [0.6.4] - 2026-12-13
 
-A linear scanout on i915 no longer loads the GPU userspace into the process that captures it.
+One i915 plane with a LINEAR modifier no longer loads the GPU userspace into the process that
+captures it, as in 0.6.1.
 
 ### Fixed: `drmtap_grab_mapped()` loaded EGL for every i915 scanout (#86)
 
@@ -19,18 +20,21 @@ A linear scanout on i915 no longer loads the GPU userspace into the process that
   maintainers.
 - The check now asks `GET_TILING` first, which loads nothing, and probes EGL only for a tiled
   buffer with a bit-6 swizzle. Measured on i915 with a linear scanout: libEGL mappings in the
-  capturing process after one grab, 0 with 0.6.1, 10 with 0.6.3, 0 now; `drmtap_grab_mapped_fast()`,
-  `drmtap_grab()`, `drmtap_grab_desc()` and `drmtap_grab_packet()` were and stay at 0. A tiled
-  scanout loads EGL as before, it needs it.
+  capturing process after one grab, 0 with 0.6.1, 10 with 0.6.3, 0 now; on that one plane
+  `drmtap_grab_mapped_fast()`, `drmtap_grab()`, `drmtap_grab_desc()` and `drmtap_grab_packet()`
+  were and stay at 0. A tiled scanout loads EGL as before, it needs it, and so do a screen of
+  several planes (composed on the GPU) and a framebuffer without a modifier, as in 0.6.1.
 - The flag that logs a missing `GET_TILING` once is atomic now; two contexts on two threads
   could race on it.
 
 ### Tests
 
-- A unit test pins the order of the decision: no EGL probe unless the buffer is swizzled.
-- An integration test checks, in a fresh process, that `drmtap_grab()`, `drmtap_grab_desc()` and
-  `drmtap_grab_packet()` map no libEGL, and that `drmtap_grab_mapped()` maps none on a linear
-  scanout. It runs in CI on vkms. Both fail when the order is reversed.
+- A unit test pins the order of the decision: no EGL probe unless the buffer is swizzled. It
+  fails when the order is reversed, and it is the one that guards this in CI.
+- An integration test checks, in a fresh process, that `drmtap_grab_desc()` and
+  `drmtap_grab_packet()` map no libEGL, and that `drmtap_grab_mapped()` maps none on one plane
+  with a LINEAR modifier. It catches the reversed order only on i915/xe with capture rights
+  (checked on Sigma as root); in CI it runs without them and says SKIP.
 
 ## [0.6.3] - 2026-12-12
 
