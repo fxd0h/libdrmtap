@@ -18,7 +18,8 @@ libdrmtap captures screen contents at the kernel level using DRM/KMS APIs. Unlik
 > (Polaris/gfx8, tiled `XR30`), NVIDIA Jetson Orin Nano (`nvidia-drm`, aarch64,
 > Wayland), and `virtio_gpu` (QEMU/Parallels VMs). 0.6.2 was measured on all four
 > before release (HLG and `P010` with synthetic buffers only). 0.6.4 on Meteor Lake: one
-> `drmtap_grab_mapped()` of a linear scanout maps no libEGL (10 mappings with 0.6.3).
+> `drmtap_grab_mapped()` of a linear scanout maps no libEGL (10 mappings with 0.6.3). 0.6.5 in a
+> KWin 6 VM on `bochs` (`BX24`) and `vkms` (`AB24`): the same pixels as the qemu screendump.
 >
 > **Confirmed by outside testers, on their hardware:** AMD RX Vega 64 (gfx9, X11)
 > by GK-Gaming, and Intel Raptor Lake with a hybrid NVIDIA GPU (Ubuntu 26.04,
@@ -65,9 +66,9 @@ DMA-BUF fd via `SCM_RIGHTS`, and copies the pixels of a linear one.
 ## Pixel output
 
 This is what `drmtap_grab_mapped()` returns; `drmtap_grab()` converts nothing and hands
-the scanout over as it is. Converted frames are 8-bit `XRGB8888` (BGRA in memory); a
-linear 8-bit scanout is returned in its own order, which `format` names (e.g.
-`XBGR8888`). Tiled and compressed
+the scanout over as it is. Frames are 8-bit `XRGB8888` (BGRA in memory), or `ARGB8888`
+when the scanout already is; since 0.6.5 the other 8-bit orders (`XBGR8888`, `BGRX8888`
+and their alpha forms) are reordered too. Tiled and compressed
 framebuffers (Intel X/Y-tiled + CCS, AMD, Nvidia block-linear, virtio/virgl) are
 GPU-detiled through an EGL/GLES2 backend, and **HDR10** scanouts (PQ / BT.2020 —
 `AR30`/`XR30`/`AB30`/`XB30` and 16-bit `XR48`/`AR48`/`XB48`/`AB48`) are tone-mapped to SDR when

@@ -2310,16 +2310,23 @@ cleanup:
 #define DRMTAP_FMT_XB48 0x38344258u  /* XBGR16161616 */
 #define DRMTAP_FMT_AB48 0x38344241u  /* ABGR16161616 */
 #define DRMTAP_FMT_XR24 0x34325258u  /* XRGB8888 */
+#define DRMTAP_FMT_XB24 0x34324258u  /* XBGR8888 */
+#define DRMTAP_FMT_AB24 0x34324241u  /* ABGR8888 */
+#define DRMTAP_FMT_BX24 0x34325842u  /* BGRX8888 */
+#define DRMTAP_FMT_BA24 0x34324142u  /* BGRA8888 */
+#define DRMTAP_FMT_RX24 0x34325852u  /* RGBX8888 */
+#define DRMTAP_FMT_RA24 0x34324152u  /* RGBA8888 */
 #define DRMTAP_FMT_XR4H 0x48345258u  /* XRGB16161616F (half-float) */
 #define DRMTAP_FMT_AR4H 0x48345241u  /* ARGB16161616F */
 #define DRMTAP_FMT_XB4H 0x48344258u  /* XBGR16161616F */
 #define DRMTAP_FMT_AB4H 0x48344241u  /* ABGR16161616F */
 
-/* Reduce a LINEAR high-bit-depth scanout (10-bit AR30/XR30 or 16-bit
- * XR48/AR48/XB48/AB48) to 8-bit XRGB8888, tone-mapping when the connector
- * reports HDR (PQ or HLG). Output lands in ctx->deswizzle_buf and frame is
- * repointed at it. Returns 1 if it converted, 0 if the format is already 8-bit
- * (caller returns the data as-is), <0 on error. YUV such as P010 is not decoded
+/* Reduce a LINEAR scanout that is not X/ARGB8888 (10-bit AR30/XR30, 16-bit
+ * XR48/AR48/XB48/AB48, FP16, or an 8-bit order such as XB24/BX24) to 8-bit
+ * XRGB8888, tone-mapping when the connector reports HDR (PQ or HLG). Output
+ * lands in ctx->deswizzle_buf and frame is repointed at it. Returns 1 if it
+ * converted, 0 if the format is already X/ARGB8888 or unknown (caller returns
+ * the data as-is), <0 on error. YUV such as P010 is not decoded
  * here, only on the GPU. */
 static int reduce_linear_to_xrgb8888(drmtap_ctx *ctx, void *data,
                                      drmtap_frame_info *frame) {
@@ -2330,8 +2337,11 @@ static int reduce_linear_to_xrgb8888(drmtap_ctx *ctx, void *data,
                     fmt == DRMTAP_FMT_XB48 || fmt == DRMTAP_FMT_AB48);
     int is_rgb16f = (fmt == DRMTAP_FMT_XR4H || fmt == DRMTAP_FMT_AR4H ||
                      fmt == DRMTAP_FMT_XB4H || fmt == DRMTAP_FMT_AB4H);
-    if (!is_ar30 && !is_rgb16 && !is_rgb16f) {
-        return 0;  /* 8-bit RGB (or unknown): leave as-is */
+    int is_rgb8 = (fmt == DRMTAP_FMT_XB24 || fmt == DRMTAP_FMT_AB24 ||
+                   fmt == DRMTAP_FMT_BX24 || fmt == DRMTAP_FMT_BA24 ||
+                   fmt == DRMTAP_FMT_RX24 || fmt == DRMTAP_FMT_RA24);
+    if (!is_ar30 && !is_rgb16 && !is_rgb16f && !is_rgb8) {
+        return 0;  /* X/ARGB8888 (or unknown): leave as-is */
     }
 
     size_t out_size = (size_t)frame->width * frame->height * 4u;
@@ -2353,6 +2363,18 @@ static int reduce_linear_to_xrgb8888(drmtap_ctx *ctx, void *data,
     int ret;
 
     const uint16_t *glut = (hdr && ctx->cur_has_gamma_lut) ? ctx->cur_gamma_lut : NULL;
+    if (is_rgb8) {
+        ret = drmtap_convert_format(data, out,
+                frame->width, frame->height, frame->stride, dst_stride,
+                fmt, DRMTAP_FMT_XR24);
+        if (ret != 0) return ret;
+        drmtap_debug_log(ctx, "auto-process: linear 8-bit %.4s -> XRGB8888",
+                         (const char *)&fmt);
+        frame->data = out;
+        frame->format = DRMTAP_FMT_XR24;
+        frame->stride = dst_stride;
+        return 1;
+    }
     if (is_ar30) {
         if (hdr) {
             ret = drmtap_tonemap_hdr_lut(data, out,
@@ -2418,8 +2440,8 @@ static int gpu_auto_process(drmtap_ctx *ctx, void *data,
                      (modifier == DRM_FORMAT_MOD_INVALID &&
                       !drmtap_gpu_egl_available(ctx)));
 
-    /* A linear high-bit-depth / HDR scanout still needs reduction to 8-bit
-     * (the early-return below is only safe for 8-bit RGB). */
+    /* A linear scanout that is not X/ARGB8888 still needs reduction to it
+     * (the early-return below is only safe for X/ARGB8888). */
     if (data && is_linear && !force_egl) {
         int red = reduce_linear_to_xrgb8888(ctx, data, frame);
         if (red < 0) return red;
@@ -2650,6 +2672,22 @@ static int gpu_auto_process(drmtap_ctx *ctx, void *data,
                 /* Only relabel the frame as 8-bit if the conversion succeeded;
                  * otherwise leave the original format so the caller doesn't read
                  * unconverted 10-bit data as XRGB8888. */
+                if (conv != 0) {
+                    return conv;
+                }
+                frame->format = DRMTAP_FMT_XR24;
+            } else if (frame->format == DRMTAP_FMT_XB24 ||
+                       frame->format == DRMTAP_FMT_AB24 ||
+                       frame->format == DRMTAP_FMT_BX24 ||
+                       frame->format == DRMTAP_FMT_BA24 ||
+                       frame->format == DRMTAP_FMT_RX24 ||
+                       frame->format == DRMTAP_FMT_RA24) {
+                /* The other 8-bit orders, in place (the deswizzle output is ours). */
+                int conv = drmtap_convert_format(
+                    out, out,
+                    frame->width, frame->height,
+                    frame->stride, frame->stride,
+                    frame->format, DRMTAP_FMT_XR24);
                 if (conv != 0) {
                     return conv;
                 }

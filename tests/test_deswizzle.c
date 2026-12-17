@@ -282,6 +282,60 @@ static void test_convert_abgr_to_argb(void) {
     printf("  PASS: ABGR8888 → ARGB8888 conversion\n");
 }
 
+/* The 8-bit orders KWin 6 scans out on vkms (XB24/AB24) and bochs (BX24), plus
+ * their siblings, to X/ARGB8888. Pixels are written as bytes, the way the DRM
+ * fourccs define them, so the test does not share the converter's word logic.
+ * Pixel 0 is R=0x33 G=0x22 B=0x11 A=0x80, pixel 1 is R=0xCC G=0xBB B=0xAA A=0x40;
+ * a padded source stride checks the row step, and each case also runs in place. */
+static void test_convert_rgb8_orders(void) {
+    static const struct {
+        uint32_t fourcc;
+        const char *name;
+        int has_alpha;
+        uint8_t px[2][4];
+    } cases[] = {
+        {0x34324258u, "XB24", 0, {{0x33, 0x22, 0x11, 0x80}, {0xCC, 0xBB, 0xAA, 0x40}}},
+        {0x34324241u, "AB24", 1, {{0x33, 0x22, 0x11, 0x80}, {0xCC, 0xBB, 0xAA, 0x40}}},
+        {0x34325842u, "BX24", 0, {{0x80, 0x33, 0x22, 0x11}, {0x40, 0xCC, 0xBB, 0xAA}}},
+        {0x34324142u, "BA24", 1, {{0x80, 0x33, 0x22, 0x11}, {0x40, 0xCC, 0xBB, 0xAA}}},
+        {0x34325852u, "RX24", 0, {{0x80, 0x11, 0x22, 0x33}, {0x40, 0xAA, 0xBB, 0xCC}}},
+        {0x34324152u, "RA24", 1, {{0x80, 0x11, 0x22, 0x33}, {0x40, 0xAA, 0xBB, 0xCC}}},
+    };
+    static const uint8_t want[2][4] = {{0x11, 0x22, 0x33, 0x80}, {0xAA, 0xBB, 0xCC, 0x40}};
+    const uint32_t xr24 = 0x34325258u, ar24 = 0x34325241u;
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        uint8_t src[2 * 12];   /* 2 rows of 2 pixels, stride 12 (4 bytes padding) */
+        uint8_t dst[2 * 8];
+        memset(src, 0xEE, sizeof(src));
+        for (int row = 0; row < 2; row++) {
+            for (int p = 0; p < 2; p++) {
+                memcpy(src + row * 12 + p * 4, cases[c].px[p], 4);
+            }
+        }
+        for (int to_ar = 0; to_ar < 2; to_ar++) {
+            memset(dst, 0, sizeof(dst));
+            TEST_ASSERT(drmtap_convert_format(src, dst, 2, 2, 12, 8, cases[c].fourcc,
+                                              to_ar ? ar24 : xr24) == 0);
+            for (int row = 0; row < 2; row++) {
+                for (int p = 0; p < 2; p++) {
+                    const uint8_t *d = dst + row * 8 + p * 4;
+                    TEST_ASSERT(d[0] == want[p][0] && d[1] == want[p][1] && d[2] == want[p][2]);
+                    if (to_ar) {
+                        TEST_ASSERT(d[3] == (cases[c].has_alpha ? want[p][3] : 0xFF));
+                    }
+                }
+            }
+        }
+        /* In place, the way the deswizzle path calls it. */
+        uint8_t buf[8];
+        memcpy(buf, cases[c].px, 8);
+        TEST_ASSERT(drmtap_convert_format(buf, buf, 2, 1, 8, 8, cases[c].fourcc, xr24) == 0);
+        TEST_ASSERT(buf[0] == 0x11 && buf[1] == 0x22 && buf[2] == 0x33);
+        TEST_ASSERT(buf[4] == 0xAA && buf[5] == 0xBB && buf[6] == 0xCC);
+        printf("  PASS: %s -> XRGB8888/ARGB8888\n", cases[c].name);
+    }
+}
+
 static void test_convert_same_format(void) {
     uint32_t w = 4, h = 1;
     uint32_t stride = w * 4;
@@ -424,6 +478,7 @@ int main(void) {
     test_deswizzle_refuses_a_stride_narrower_than_a_row();
     test_convert_ar30_to_xrgb8888();
     test_convert_abgr_to_argb();
+    test_convert_rgb8_orders();
     test_convert_same_format();
     test_convert_unsupported();
     printf("All deswizzle/conversion tests passed!\n");
