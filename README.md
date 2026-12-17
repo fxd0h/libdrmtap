@@ -131,6 +131,10 @@ println!("{}x{} pixels captured", frame.width(), frame.height());
 > - **Intel Raptor Lake with a hybrid NVIDIA GPU** (ThinkBook 16p G5 IRX, Ubuntu
 >   26.04, GNOME Wayland, `eDP-1`, `Y_TILED_GEN12_RC_CCS_CC`) — huzhifeng,
 >   2026-08-07 ([#45](https://github.com/fxd0h/libdrmtap/issues/45)).
+> - **AMD Radeon 610M** (RDNA2 iGPU, `amdgpu`, ASUS Vivobook Go, Ubuntu 26.04,
+>   GNOME 50 Wayland, kernel 7.0) through RustDesk 1.5.5 with 0.6.1: an active
+>   session, the lock screen and GDM after a reboot, dma-buf packet path.
+>   KawaDavid, 2026-12-16 ([#88](https://github.com/fxd0h/libdrmtap/issues/88)).
 >
 > Whichever GPU you have, most of this depends on the EGL detile backend. The
 > CPU path on its own still handles linear scanouts and the plain tilings (Intel
