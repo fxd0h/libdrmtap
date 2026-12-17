@@ -4,9 +4,9 @@ Safe Rust wrapper for [libdrmtap](https://github.com/fxd0h/libdrmtap) — DRM/KM
 
 Capture the screen at the kernel level: login screens, Wayland, headless — no user prompts.
 
-`grab_mapped()` returns 8-bit frames, 4 bytes per pixel: BGRA (`XRGB8888`) once
-converted, or a linear 8-bit scanout in its own order (`Frame::format()` says which,
-e.g. `XBGR8888` is R, G, B in memory). Tiled/compressed framebuffers are GPU-detiled,
+`grab_mapped()` returns 8-bit frames, 4 bytes per pixel: BGRA (`XRGB8888`), or
+`ARGB8888` when the scanout already is (`Frame::format()` says which). Since 0.6.5 the
+other 8-bit orders (`XBGR8888`, `BGRX8888` and their alpha forms) are reordered too. Tiled/compressed framebuffers are GPU-detiled,
 and **HDR** scanouts (BT.2020, PQ or since 0.6.2 HLG) are tone-mapped to SDR when the
 connector reports HDR; a `P010` video plane is decoded on the GPU and needs the EGL backend.
 The CRTC `GAMMA_LUT` that KWin 6
@@ -23,7 +23,8 @@ frame is the scanout as it is, in the format `Frame::format()` names.
 > detiling), AMD RX560 (Polaris/gfx8), NVIDIA Jetson Orin Nano (`nvidia-drm`,
 > aarch64, Wayland), and `virtio_gpu` (QEMU/Parallels VMs). 0.6.2 was measured on all
 > four before release (HLG and `P010` with synthetic buffers only). 0.6.4 on Meteor Lake: one
-> `grab_mapped()` of a linear scanout maps no libEGL (10 mappings with 0.6.3).
+> `grab_mapped()` of a linear scanout maps no libEGL (10 mappings with 0.6.3). 0.6.5 in a
+> KWin 6 VM on `bochs` (`BX24`) and `vkms` (`AB24`): the same pixels as the qemu screendump.
 >
 > **Confirmed by outside testers, on their hardware:** AMD RX Vega 64 (gfx9, X11)
 > by GK-Gaming, and Intel Raptor Lake with a hybrid NVIDIA GPU (Ubuntu 26.04,

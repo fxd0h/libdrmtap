@@ -39,7 +39,7 @@ int main() {
     drmtap_grab_mapped(ctx, &frame);      // capture screen → linear 8-bit pixels
     
     // frame.data = linear pixels, 4 bytes each, laid out as frame.format
-    // (XRGB8888 once converted; a linear 8-bit scanout keeps its own order)
+    // (XRGB8888, or ARGB8888 when the scanout already is)
     // frame.width, frame.height, frame.stride
     
     drmtap_frame_release(ctx, &frame);
@@ -122,6 +122,11 @@ println!("{}x{} pixels captured", frame.width(), frame.height());
 > 0.6.4 was measured on Meteor Lake (the change is on the i915 path): libEGL mappings in
 > the capturing process after one `drmtap_grab_mapped()` of a linear scanout, 0 (10 with
 > 0.6.3).
+>
+> 0.6.5 was measured in a Kubuntu 26.04 VM (KWin 6.6) on `bochs` (`BX24`) and `vkms`
+> (`AB24`): `drmtap_grab_mapped()` gives the same pixels as the qemu screendump, and
+> RustDesk 1.5.5 with only the library swapped captures the greeter and the session on
+> both. Meteor Lake: RustDesk captures as with 0.6.4, libEGL 0 in its root service.
 >
 > **Confirmed by outside testers, on their hardware and not ours:**
 > - **AMD RX Vega 64** (gfx9), X11, modifier `0x200000004801a01`, unprivileged via

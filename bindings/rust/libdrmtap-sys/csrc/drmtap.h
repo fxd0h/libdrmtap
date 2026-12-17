@@ -31,7 +31,7 @@ extern "C" {
  * site. */
 #define DRMTAP_VERSION_MAJOR 0
 #define DRMTAP_VERSION_MINOR 6
-#define DRMTAP_VERSION_PATCH 4
+#define DRMTAP_VERSION_PATCH 5
 
 /**
  * @brief Get the library version as a packed integer.
@@ -282,8 +282,9 @@ int drmtap_grab(drmtap_ctx *ctx, drmtap_frame_info *frame);
  *
  * Returns linear 8-bit pixels in frame->data, 4 bytes each, laid out as
  * frame->format: XRGB8888 once converted (detiling, 10/16-bit and FP16
- * reduction), or the scanout's own order for a linear 8-bit scanout (e.g.
- * XBGR8888). Handles GPU tiling → linear conversion automatically.
+ * reduction, and since 0.6.5 the other 8-bit orders such as XBGR8888 or
+ * BGRX8888), or ARGB8888 when the scanout already is. Handles GPU tiling →
+ * linear conversion automatically.
  *
  * frame->data stays valid until drmtap_frame_release() when
  * drmtap_frame_owns_data() returns 1. When it returns 0 the pixels are in
@@ -639,8 +640,8 @@ const char *drmtap_render_node(drmtap_ctx *ctx);
  *   - the GPU (EGL) path normalizes every input to XRGB8888, stride width*4,
  *     modifier LINEAR;
  *   - the CPU fallback (used only when no EGL backend is available) also
- *     returns LINEAR width*4 pixels, but may keep the source 8-bit channel
- *     order (e.g. XBGR8888) in frame->format.
+ *     returns LINEAR width*4 pixels, XRGB8888 or ARGB8888 (since 0.6.5 it
+ *     reorders XBGR8888, BGRX8888 and the other 8-bit orders too).
  * A well-behaved caller reads frame->format/->stride rather than assuming a
  * fixed layout.
  *
@@ -1172,7 +1173,8 @@ int drmtap_deswizzle(const void *src, void *dst,
  *
  * Supported conversions:
  *   - XR30/AR30/XB30/AB30 (10-bit, RGB or BGR order) → XRGB8888/ARGB8888
- *   - ABGR8888 → ARGB8888/XRGB8888
+ *   - XBGR8888/ABGR8888, BGRX8888/BGRA8888, RGBX8888/RGBA8888 → ARGB8888/XRGB8888
+ *     (an X source written as ARGB8888 gets alpha 0xFF; src == dst works)
  *   - Same format → copy
  *
  * @param src        Source pixel data
