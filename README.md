@@ -138,8 +138,9 @@ println!("{}x{} pixels captured", frame.width(), frame.height());
 >   2026-08-07 ([#45](https://github.com/fxd0h/libdrmtap/issues/45)).
 > - **AMD Radeon 610M** (RDNA2 iGPU, `amdgpu`, ASUS Vivobook Go, Ubuntu 26.04,
 >   GNOME 50 Wayland, kernel 7.0) through RustDesk 1.5.5 with 0.6.1: an active
->   session, the lock screen and GDM after a reboot, dma-buf packet path.
->   KawaDavid, 2026-12-16 ([#88](https://github.com/fxd0h/libdrmtap/issues/88)).
+>   session, the lock screen and GDM after a reboot, dma-buf packet path. Then
+>   RustDesk master with 0.6.4: dma-buf packet path, libEGL 0 in the root service.
+>   KawaDavid, 2026-12-16 and 2026-12-18 ([#88](https://github.com/fxd0h/libdrmtap/issues/88)).
 >
 > Whichever GPU you have, most of this depends on the EGL detile backend. The
 > CPU path on its own still handles linear scanouts and the plain tilings (Intel
