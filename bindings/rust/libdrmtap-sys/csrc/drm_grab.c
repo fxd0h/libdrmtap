@@ -2018,14 +2018,14 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
             const size_t plane_off = ctx->fb2_offsets[0];
             size_t mmap_size = plane_off + (size_t)frame->stride * frame->height;
             void *mapped = MAP_FAILED;
-            off_t buf_size = lseek(dmabuf_fd, 0, SEEK_END);
-            if (buf_size < 0 || (uint64_t)mmap_size <= (uint64_t)buf_size) {
+            off_t dmabuf_bytes = lseek(dmabuf_fd, 0, SEEK_END);
+            if (dmabuf_bytes < 0 || (uint64_t)mmap_size <= (uint64_t)dmabuf_bytes) {
                 /* lseek may be unsupported on an exporter: let mmap decide then. */
                 mapped = mmap(NULL, mmap_size, PROT_READ, MAP_SHARED, dmabuf_fd, 0);
             } else {
                 drmtap_debug_log(ctx, "helper V3: plane offset %zu + %zu bytes is past "
                                  "the dma-buf (%lld bytes), no CPU mapping",
-                                 plane_off, mmap_size - plane_off, (long long)buf_size);
+                                 plane_off, mmap_size - plane_off, (long long)dmabuf_bytes);
             }
             priv->prime_fd = dmabuf_fd;
 
