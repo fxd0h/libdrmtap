@@ -84,7 +84,7 @@ glEGLImageTargetTexture2DOES(GL_TEXTURE_EXTERNAL_OES, image);
 
 | | EGL path (ReFrame → shipped as `gpu_egl.c`) | CPU deswizzle (our fallback backends) |
 |---|---|---|
-| **Code** | ~200 lines, universal | ~100 lines per GPU × 4 GPUs |
+| **Code** | ~2500 lines in `gpu_egl.c` (HDR, compose, hash), universal | ~100 lines per GPU × 4 GPUs |
 | **GPU support** | Intel, AMD, Nvidia, RPi, any EGL | Each GPU manually coded |
 | **CCS/DCC compressed** | ✅ Handled by driver | ❌ Cannot read without VAAPI |
 | **Performance** | GPU-accelerated | CPU-bound |
@@ -102,16 +102,16 @@ glEGLImageTargetTexture2DOES(GL_TEXTURE_EXTERNAL_OES, image);
 
 ```text
 drmtap_grab_mapped()
-    ├── modifier == LINEAR → gpu_generic.c (mmap, zero deps)
+    ├── modifier == LINEAR → mapped directly, no detile (drm_grab.c)
     ├── DMA-BUF + EGL available → gpu_egl.c (universal, GPU-accelerated) ← primary
     ├── EGL unavailable, classic tiling → gpu_{intel,amd,nvidia}.c (CPU fallback)
-    └── EGL unavailable, CCS/compressed → -ENOTSUP (raw pixels passed through as linear)
+    └── EGL unavailable, CCS/compressed → -ENOTSUP (the grab fails, no frame)
 ```
 
 The CPU fallback only covers classic tiling. CCS-compressed modifiers cannot be
 CPU-deswizzled (the dumb map still holds compressed bytes), so without the EGL
-path they return `-ENOTSUP` and the raw pixels are passed through as linear
-rather than silently corrupted — EGL is effectively required for CCS.
+path they return `-ENOTSUP` and the grab fails, so the caller can fall back,
+rather than receive corrupt pixels — EGL is effectively required for CCS.
 
 ### Dependencies for EGL path
 
@@ -131,7 +131,7 @@ mesa-libGLESv2 or nvidia-glesv2
 2. `eglGetPlatformDisplayEXT(EGL_PLATFORM_DEVICE_EXT)` — headless EGL display
 3. `eglCreateImage(EGL_LINUX_DMA_BUF_EXT)` — import DMA-BUF with modifier
 4. `glEGLImageTargetTexture2DOES(GL_TEXTURE_EXTERNAL_OES)` — bind as texture
-5. Render fullscreen quad → FBO → `glReadPixels()` → linear RGBA
+5. Render fullscreen quad → FBO → `glReadPixels()` → linear XRGB8888
 
 ---
 

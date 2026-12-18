@@ -887,8 +887,11 @@ static int drmtap_convert_format_impl(const void *src, void *dst,
         return -EINVAL;
     }
 
-    /* Same format — just copy */
+    /* Same format — just copy (nothing to do in place: the strides are equal) */
     if (src_format == dst_format) {
+        if (src == dst) {
+            return 0;
+        }
         for (uint32_t y = 0; y < height; y++) {
             memcpy((uint8_t *)dst + y * dst_stride,
                    (const uint8_t *)src + y * src_stride,

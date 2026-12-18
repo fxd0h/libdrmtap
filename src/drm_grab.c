@@ -2310,6 +2310,7 @@ cleanup:
 #define DRMTAP_FMT_XB48 0x38344258u  /* XBGR16161616 */
 #define DRMTAP_FMT_AB48 0x38344241u  /* ABGR16161616 */
 #define DRMTAP_FMT_XR24 0x34325258u  /* XRGB8888 */
+#define DRMTAP_FMT_AR24 0x34325241u  /* ARGB8888 */
 #define DRMTAP_FMT_XB24 0x34324258u  /* XBGR8888 */
 #define DRMTAP_FMT_AB24 0x34324241u  /* ABGR8888 */
 #define DRMTAP_FMT_BX24 0x34325842u  /* BGRX8888 */
@@ -2409,6 +2410,22 @@ static int reduce_linear_to_xrgb8888(drmtap_ctx *ctx, void *data,
     return 1;
 }
 
+/* A linear frame the reduction above left alone must already be X/ARGB8888:
+ * every mapped path promises 4 byte BGRA pixels, and a format with no CPU
+ * conversion (RGB565, a YUV primary) would be read as that by the caller,
+ * past the end of each row. Fail instead; drmtap_grab() and drmtap_grab_desc()
+ * still hand such a buffer over for a GPU import. A zero fourcc is an older
+ * helper that does not send one, kept as before. */
+static int reject_unconverted_linear(drmtap_ctx *ctx, const drmtap_frame_info *frame) {
+    if (frame->format == 0 || frame->format == DRMTAP_FMT_XR24 ||
+        frame->format == DRMTAP_FMT_AR24) {
+        return 0;
+    }
+    drmtap_set_error(ctx, "linear scanout format %s has no CPU conversion to XRGB8888; "
+                     "drmtap_grab() or drmtap_grab_desc() hand it over as it is",
+                     drmtap_fourcc_str(frame->format, (char[11]){0}));
+    return -ENOTSUP;
+}
 static int gpu_auto_process(drmtap_ctx *ctx, void *data,
                             drmtap_frame_info *frame, int force_egl) {
     /* force_egl is set for a virgl scanout: the DMA-BUF holds host-rendered
@@ -2446,7 +2463,9 @@ static int gpu_auto_process(drmtap_ctx *ctx, void *data,
         int red = reduce_linear_to_xrgb8888(ctx, data, frame);
         if (red < 0) return red;
         if (red == 1) return 0;
-        /* red == 0: already 8-bit -> fall through to the early-return. */
+        /* red == 0: X/ARGB8888, or a format with no CPU conversion. */
+        int rj = reject_unconverted_linear(ctx, frame);
+        if (rj != 0) return rj;
     }
 
     /* Linear 8-bit framebuffer: no deswizzle needed (unless a virgl readback is
@@ -2547,9 +2566,10 @@ static int gpu_auto_process(drmtap_ctx *ctx, void *data,
         if (red < 0) {
             return red;
         }
-        /* red == 1: reduced to XRGB8888 (frame->data repointed). red == 0: already
-         * 8-bit -- the raw linear mapping (frame->data, pre-set by the caller) stands. */
-        return 0;
+        /* red == 1: reduced to XRGB8888 (frame->data repointed). red == 0: the raw
+         * linear mapping (frame->data, pre-set by the caller) stands if it is
+         * X/ARGB8888, and is refused otherwise. */
+        return red == 1 ? 0 : reject_unconverted_linear(ctx, frame);
     }
 
     /* --- CPU deswizzle for classic tiling --- */

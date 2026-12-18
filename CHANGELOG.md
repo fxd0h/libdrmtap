@@ -11,22 +11,41 @@ The 8-bit orders other than `XRGB8888`/`ARGB8888` now come out of `drmtap_grab_m
 `XRGB8888`, like the 10-bit, 16-bit and FP16 scanouts already did.
 ### Changed: `drmtap_grab_mapped()` reorders `XBGR8888`, `BGRX8888` and `RGBX8888`
 - KWin 6 scans out `XBGR8888`/`ABGR8888` on `vkms` and `BGRX8888` on `bochs` (the default VGA
-  of qemu and Proxmox). Without a render node those frames went out of the CPU path in their
-  own order, and RustDesk, which reads `XRGB8888`, rejected them: no picture at the greeter,
-  and a fallback to the portal in the session.
+  of qemu and Proxmox). Those frames are linear, so they took the CPU path and went out in
+  their own order, and RustDesk, which reads `XRGB8888`, rejected them: no picture at the
+  greeter, and a fallback to the portal in the session.
 - `drmtap_grab_mapped()`, `drmtap_grab_mapped_fast()` and the CPU fallback of
-  `drmtap_convert_dmabuf()` now reorder the six 8-bit orders (`XB24`/`AB24`, `BX24`/`BA24`,
-  `RX24`/`RA24`) to `XRGB8888`, linear and CPU-detiled frames alike. This is a behaviour change:
-  a caller that read `XBGR8888` from `frame->format` now gets `XRGB8888` and a copy it did not
-  have before. `XRGB8888` and `ARGB8888` scanouts are returned as before, without a copy.
+  `drmtap_convert_dmabuf()` and `drmtap_convert_packet()` now reorder the six 8-bit orders
+  (`XB24`/`AB24`, `BX24`/`BA24`, `RX24`/`RA24`) to `XRGB8888`, linear and CPU-detiled frames
+  alike. This is a behaviour change: a caller that read `XBGR8888` from `frame->format` now
+  gets `XRGB8888`, and a linear scanout in one of those orders from `drmtap_grab_mapped()` or
+  `drmtap_grab_mapped_fast()` now comes back in a library buffer, not the mapping.
+  `XRGB8888` and `ARGB8888` scanouts are returned as before (a linear one from the grab calls
+  still without a copy).
+- The same CPU paths now refuse a linear scanout in a format they cannot convert (RGB565, a
+  YUV primary) with `-ENOTSUP`. Before, they returned it in its own layout although the
+  header promised 4 byte pixels, so a caller reading `XRGB8888` read past the end of each row.
+  `drmtap_grab()` and `drmtap_grab_desc()` still hand such a buffer over for a GPU import.
 - `drmtap_convert_format()` takes the same six orders to `XRGB8888` or `ARGB8888` (an X
   source written as `ARGB8888` gets alpha `0xFF`) and works in place when both strides are
-  equal; `src == dst` with different strides is refused with `-EINVAL`.
+  equal.
+- `drmtap_convert_format()` now refuses `src == dst` with different strides with `-EINVAL`,
+  for every conversion (10-bit and same-format copy included), since rows would be
+  overwritten before they are read. With the same source and destination format and
+  `src == dst` it now returns 0 without copying (it used to run `memcpy` over itself).
 - Measured in a Kubuntu 26.04 VM (Plasma 6.6.7): on `bochs` the grab gives the same pixels as
   the qemu screendump (mean difference 0.00, 48 before), and RustDesk 1.5.5 with only this
   library swapped captures the greeter and the session on `bochs` and `vkms` at 30 fps. On
   Meteor Lake (`XRGB8888`, dma-buf path) RustDesk captures as with 0.6.4, libEGL 0 in its root
   service.
+### Documentation
+- The header, the READMEs, the crate docs and `docs/research` were checked against the code
+  and corrected. `docs/research/05` now shows the real structs and the `DrmTap` Rust type,
+  and the virgl path is no longer described as unfinished.
+### Examples
+- `vnc_server` no longer writes its password file as root to a fixed path in `/tmp`.
+- `screenshot` and `vnc_server` refuse a pixel format other than `XRGB8888`/`ARGB8888`
+  instead of reading past the end of the frame.
 ## [0.6.4] - 2026-12-13
 
 One i915 plane with a LINEAR modifier that is the whole screen no longer loads the GPU userspace

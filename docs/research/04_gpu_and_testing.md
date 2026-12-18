@@ -44,9 +44,9 @@
 | Status | ⚠️ "Highly experimental" in kmsvnc — but libdrmtap captures Nvidia incl. Tegra/Jetson via EGL (✅ verified on Orin Nano, aarch64, Wayland scanout, V3) |
 | Requirement | nvidia-open or nvidia-legacy with DRM enabled |
 | VAAPI | ❌ Not natively supported (needs nvidia-vaapi-driver, buggy) |
-| Gotcha #1 | Only one modifier (X-TILED) currently supported |
+| Gotcha #1 | kmsvnc supports one modifier (X-TILED); libdrmtap has no Nvidia CPU decoder and uses EGL only |
 | Gotcha #2 | Requires `DRM_IOCTL_GEM_FLINK` + `DRM_IOCTL_MODE_MAP_DUMB` |
-| Deswizzle | Manual CPU: 16×128 pixel tiles |
+| Deswizzle | kmsvnc: manual CPU 16x128 tiles; libdrmtap: EGL only |
 | Ref code | kmsvnc: `convert_nvidia_x_tiled_kmsbuf()` |
 
 ### VMs (vmwgfx, vboxvideo, virtio_gpu)
@@ -56,7 +56,7 @@
 | Pipeline | Direct dumb buffer (linear) |
 | Tiling | DRM_FORMAT_MOD_LINEAR ✅ no conversion needed |
 | Format | XRGB8888 |
-| Gotcha | **virgl** (host-rendered virtio 3D) is invisible to the dumb/CPU path — the guest reads back black, and `TRANSFER_FROM_HOST` does not bring it back. libdrmtap captures it via GPU-side EGL `glReadPixels()` on the guest GPU (solved technically; production integration tracked in [#15](https://github.com/fxd0h/libdrmtap/issues/15)). Plain (non-virgl) virtio works via direct linear map + V3 zero-copy ✅ |
+| Gotcha | **virgl** (host-rendered virtio 3D) is invisible to the dumb/CPU path — the guest reads back black, and `TRANSFER_FROM_HOST` does not bring it back. libdrmtap captures it via GPU-side EGL `glReadPixels()` on the guest GPU (shipped; the helper flags the virgl scanout and the library forces the EGL readback, [#15](https://github.com/fxd0h/libdrmtap/issues/15) closed). Plain (non-virgl) virtio works via direct linear map + V3 zero-copy ✅ |
 | Ref code | kmsvnc: generic path |
 
 ### Embedded (Raspberry Pi, Jetson)
@@ -117,7 +117,7 @@ ls -la /dev/dri/card*    # → /dev/dri/cardN (new)
 ```bash
 # Setup
 sudo modprobe vkms
-export DRMTAP_TEST_CARD=/dev/dri/card1  # vkms device
+export DRM_DEVICE=/dev/dri/card1  # vkms device
 
 # Possible tests:
 # ✅ Plane/CRTC enumeration
@@ -141,8 +141,8 @@ igt_runner --device /dev/dri/card1 tests/kms_*
 
 #### Level 3: Real hardware testing
 - Intel `i915`/`xe` (Meteor Lake) → EGL detile path — ✅ verified (dual 4K, CCS)
-- AMD `amdgpu` → EGL detile path — ✅ verified here (RX560, gfx8) and by a tester (RX Vega 64, gfx9); the AMD CPU-deswizzle
-  fallback is what remains unexercised on hardware
+- AMD `amdgpu` → EGL detile path, verified here (RX560, gfx8) and by a tester (RX Vega 64, gfx9). There is no AMD CPU
+  deswizzle: without EGL an AMD tiled scanout returns -ENOTSUP.
 - VM with virtio-gpu → direct linear map + V3 zero-copy — ✅ verified
 - Nvidia incl. Tegra/Jetson → EGL detile path — ✅ verified (Orin Nano, aarch64)
 

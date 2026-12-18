@@ -16,7 +16,7 @@
 
 ### Integration path for each:
 
-**RustDesk**: both crates are published on crates.io at one shared version (`libdrmtap-sys` + `libdrmtap`, 0.5.x), and RustDesk adds DRM as an optional backend alongside PipeWire. Priority: `DRM/KMS → PipeWire → X11`. **Shipped**: upstream PR [rustdesk/rustdesk#15420](https://github.com/rustdesk/rustdesk/pull/15420) merged on 2026-08-06. It `dlopen`s `libdrmtap.so.0` by soname instead of depending on `libdrmtap-sys`, so a missing or too-old library degrades to PipeWire rather than breaking the build. A self-contained reference for the crate-based route lives in `contrib/integrations/rustdesk/`.
+**RustDesk**: both crates are published on crates.io at one shared version (`libdrmtap-sys` + `libdrmtap`, 0.6.x), and RustDesk adds DRM as an optional backend alongside PipeWire. Priority: `DRM/KMS → PipeWire → X11`. **Shipped**: upstream PR [rustdesk/rustdesk#15420](https://github.com/rustdesk/rustdesk/pull/15420) merged on 2026-08-06. It `dlopen`s `libdrmtap.so.0` by soname instead of depending on `libdrmtap-sys`, so a missing or too-old library degrades to PipeWire rather than breaking the build. A self-contained reference for the crate-based route lives in `contrib/integrations/rustdesk/`.
 
 **Sunshine**: Replace internal KMS code with `#include <drmtap.h>`. They already use DMA-BUF → VAAPI pipeline, so `drmtap_grab()` (zero-copy) slots in directly.
 

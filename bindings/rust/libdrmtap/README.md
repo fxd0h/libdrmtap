@@ -5,7 +5,9 @@ Safe Rust wrapper for [libdrmtap](https://github.com/fxd0h/libdrmtap) — DRM/KM
 Capture the screen at the kernel level: login screens, Wayland, headless — no user prompts.
 
 `grab_mapped()` returns 8-bit frames, 4 bytes per pixel: BGRA (`XRGB8888`), or
-`ARGB8888` when the scanout already is (`Frame::format()` says which). Since 0.6.5 the
+`ARGB8888` when the scanout already is (`Frame::format()` says which). A linear scanout in a
+format with no CPU conversion (RGB565, a YUV primary) makes the grab fail with an `ENOTSUP`
+error; `grab()` and `grab_desc()` still hand such a buffer over for a GPU import. Since 0.6.5 the
 other 8-bit orders (`XBGR8888`, `BGRX8888` and their alpha forms) are reordered too. Tiled/compressed framebuffers are GPU-detiled,
 and **HDR** scanouts (BT.2020, PQ or since 0.6.2 HLG) are tone-mapped to SDR when the
 connector reports HDR; a `P010` video plane is decoded on the GPU and needs the EGL backend.
@@ -98,7 +100,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 - **`grab_mapped()`** — pixel data for software access. Since 0.5.11 the next grab cannot overwrite
   or free a frame's pixels: a conversion writes into a buffer the frame owns, pixels still in the
   context's memory are copied into one, and a dropped frame leaves its buffer to the next grab. A
-  frame mapped straight from the scanout (a linear framebuffer) is a view of that buffer, not a copy
+  frame mapped straight from a linear XRGB8888 or ARGB8888 scanout is a view of that buffer, not a
+  copy; a linear scanout in any other format is converted into a buffer the frame owns.
   `DRMTAP_SKIP_UNCHANGED=1` (0.5.13) has no effect here: each frame converts into its own buffer, and the
   skip only applies to the context buffer of the C API
 - **`get_cursor()`** — cursor plane position (top-left of the image, in the CRTC's physical pixels) + ARGB image. On bare-metal drivers the hotspot reads `0`, and the `Cursor::hot_x` documentation gives the two ways to recover one. **`Cursor::hotspot_from_driver()`** (since 0.5.6) says whether that `0` is the driver's own answer: `Some(true)` means both `HOTSPOT_X` and `HOTSPOT_Y` were read, so `hot_x`/`hot_y` are the driver's coordinates even at `(0, 0)`; `Some(false)` means **at least one** was absent, so they carry no information and a hotspot has to be estimated; `None` means nothing recorded an answer for that sample, which is not the same as `Some(false)`

@@ -35,8 +35,8 @@
 │                    APPLICATION                           │
 │         (RustDesk, Sunshine, VNC client, etc.)           │
 ├─────────────────────────────────────────────────────────┤
-│                    libdrmtap.h                           │
-│             Public API — 10-15 functions                 │
+│                         drmtap.h                         │
+│                        Public API                        │
 ├─────────────────────────────────────────────────────────┤
 │                                                          │
 │  ┌──────────────┐  ┌──────────┐  ┌───────────────────┐  │
@@ -75,15 +75,17 @@ read the pixels.
 
 Two helper protocol paths exist:
 
-- **V3 (default, zero-copy)** — the helper exports the scanout as a DMA-BUF and
+- **V3 (zero-copy)** — the helper exports the scanout as a DMA-BUF and
   passes the fd back via `SCM_RIGHTS`; no full-frame copy crosses the socket.
-- **V2 (fallback)** — the helper dumb-maps the framebuffer and copies the pixels
-  over the socket, used when DMA-BUF export is not possible.
+  It is used for tiled scanouts and for virtio-gpu.
+- **V2 (pixel copy)** — the helper dumb-maps the framebuffer and copies the pixels
+  over the socket. It is used for a linear scanout on any GPU other than
+  virtio-gpu, and when the DMA-BUF export fails.
 
 Tiled/compressed framebuffers (Intel X/Y-tiled + CCS, AMD, Nvidia block-linear,
 vendor modifiers) are converted to linear by the **EGL/GLES2 detiling backend**
 (`gpu_egl.c`): import the DMA-BUF as an `EGLImage`, draw it, `glReadPixels` to
-linear RGBA. EGL is the **primary** detile path; a CPU deswizzle exists as a
+linear XRGB8888. EGL is the **primary** detile path; a CPU deswizzle exists as a
 fallback for some formats. Plain linear framebuffers (virtio-gpu, simple VMs)
 are mapped directly with no detile.
 
@@ -116,40 +118,94 @@ does.
 
 #include <stdint.h>
 
-// Opaque handles
+// Opaque handle
 typedef struct drmtap_ctx drmtap_ctx;
-typedef struct drmtap_frame drmtap_frame;
 
 // Display information
 typedef struct {
-    uint32_t crtc_id;
-    uint32_t connector_id;
-    uint32_t plane_id;
-    uint32_t width;
-    uint32_t height;
-    uint32_t refresh_hz;
-    uint32_t pixel_format;  // DRM fourcc
-    char name[32];          // "HDMI-A-1", "DP-1", etc.
+    uint32_t crtc_id;       /**< Use in drmtap_config.crtc_id */
+    uint32_t connector_id;  /**< DRM connector id */
+    char name[32];          /**< `<type>-<index>` in the kernel's own spelling,
+                                 as under /sys/class/drm: "HDMI-A-1", "DP-2",
+                                 "eDP-1", "LVDS-1", "DSI-1", "USB-1" */
+    uint32_t x;             /**< X offset in virtual FB (from CRTC) */
+    uint32_t y;             /**< Y offset in virtual FB (from CRTC) */
+    uint32_t width;         /**< Current mode width in pixels */
+    uint32_t height;        /**< Current mode height in pixels */
+    uint32_t refresh_hz;    /**< Vertical refresh, the mode's whole-hertz
+                                 vrefresh: on Linux 5.9 and later 59.94 reads
+                                 60. drmtap_crtc_refresh() has the exact rate */
+    int active;             /**< 1 = display is on, 0 = disabled */
 } drmtap_display;
 
 // Capture configuration
 typedef struct {
-    const char *device_path;    // NULL = auto-detect
-    uint32_t crtc_id;           // 0 = primary display
-    int capture_cursor;         // 1 = include cursor
-    const char *helper_path;    // NULL = auto-find "drmtap-helper"
+    /** DRM device path (e.g., "/dev/dri/card0").
+     *  NULL = auto-detect first device with active displays. */
+    const char *device_path;
+
+    /** CRTC id to capture (from drmtap_list_displays).
+     *  0 = auto-select primary display. */
+    uint32_t crtc_id;
+
+    /** Path to the privileged helper binary, used only when the direct DRM
+     *  export is denied (no CAP_SYS_ADMIN and not DRM master).
+     *
+     *  Checked first when set. NULL = search these, in this order, and take the
+     *  first one that is executable:
+     *    1. /usr/lib/rustdesk/drmtap-helper
+     *    2. /usr/libexec/drmtap-helper
+     *    3. /usr/local/libexec/drmtap-helper
+     *    4. /usr/local/bin/drmtap-helper
+     *    5. /usr/bin/drmtap-helper
+     *    6. /usr/lib/drmtap/drmtap-helper
+     *
+     *  The match is tested with access(X_OK) and then exec'd as-is: nothing
+     *  here checks its owner or its mode. So every directory on that list has
+     *  to be one only root can write, or a caller that later runs privileged
+     *  execs whatever was put there.
+     *
+     *  Setting this field does NOT opt out of that list: if the path given is
+     *  not executable, the search runs anyway and the helper still comes from
+     *  one of the six. The only way to not have the list is to build with
+     *  -Dhelper=disabled, which compiles the fork/exec path out of the library
+     *  entirely - no fork, exec or socketpair symbol is left in the .so - and
+     *  is what a consumer that already holds CAP_SYS_ADMIN as root should do
+     *  (since 0.5.10 a setuid, setgid or file-capability binary loads no GL, so
+     *  it gets no EGL detile in-process).
+     *
+     *  Note for anyone who read an older header: it listed $DRMTAP_HELPER_PATH
+     *  and <exe_dir>/drmtap-helper. Neither was ever implemented - the
+     *  environment variable is not read anywhere in the library - and it
+     *  omitted four of the paths that ARE searched. Setting that variable
+     *  never did anything, and hardening only the two directories it named
+     *  left four open. */
+    const char *helper_path;
+
+    /** Enable debug logging to stderr.
+     *  Can also be enabled with DRMTAP_DEBUG=1 env var, except in a setuid,
+     *  setgid or file-capability binary (read with secure_getenv()). */
+    int debug;
 } drmtap_config;
 
 // Captured frame
 typedef struct {
-    uint32_t width;
-    uint32_t height;
-    uint32_t format;         // DRM fourcc
-    uint32_t stride;         // bytes per row
-    int dma_buf_fd;          // DMA-BUF fd (zero-copy)
-    void *data;              // mmap'd pixel data (if requested)
-    size_t data_size;
-    uint64_t timestamp_ns;
+    /** Pixel data. Always set on the mapped paths (drmtap_grab_mapped,
+     *  drmtap_grab_mapped_fast). On the zero-copy path (drmtap_grab,
+     *  drmtap_grab_desc) it is NOT guaranteed: it holds the raw, UNCONVERTED
+     *  scanout mapping where one was possible and NULL where the scanout cannot
+     *  be CPU-mapped (amdgpu GFX9+, discrete VRAM, nvidia). Do not read it after
+     *  a zero-copy grab -- that it happens to work on one GPU and returns NULL on
+     *  another is exactly how issue #36 was mistaken for a driver bug. */
+    void *data;
+    int dma_buf_fd;         /**< DMA-BUF fd (zero-copy), or -1 when the frame carries pixels */
+    uint32_t width;         /**< Frame width in pixels */
+    uint32_t height;        /**< Frame height in pixels */
+    uint32_t stride;        /**< Bytes per row (may include padding) */
+    uint32_t format;        /**< DRM fourcc (e.g., DRM_FORMAT_XRGB8888) */
+    uint64_t modifier;      /**< Format modifier (e.g., DRM_FORMAT_MOD_LINEAR) */
+    uint32_t fb_id;         /**< KMS framebuffer id — changes on compositor page flip */
+    void *_priv;            /**< Internal — do not touch */
 } drmtap_frame_info;
 
 // === Functions ===
@@ -164,11 +220,12 @@ int drmtap_list_displays(drmtap_ctx *ctx, drmtap_display *out, int max_count);
 // Capture — zero-copy: returns DMA-BUF fd
 int drmtap_grab(drmtap_ctx *ctx, drmtap_frame_info *frame);
 
-// Capture — with mmap: returns pointer to linear RGBA data
+// Capture — with mmap: returns linear 8-bit pixels laid out as frame->format
+// (XRGB8888, or ARGB8888 when the scanout already is)
 int drmtap_grab_mapped(drmtap_ctx *ctx, drmtap_frame_info *frame);
 
 // Capture — fast persistent-mmap path: keeps the mapping/fd alive between
-// calls and returns 1 (no copy) when fb_id shows the frame is unchanged.
+// calls. It always re-reads the scanout and returns 0; it never returns 1.
 // Do NOT call drmtap_frame_release() on frames from this function.
 int drmtap_grab_mapped_fast(drmtap_ctx *ctx, drmtap_frame_info *frame);
 
@@ -223,7 +280,7 @@ int drmtap_displays_changed(drmtap_ctx *ctx);
 // EGL/GLES + vendor GPU stack never loads into the privileged one. The exporter
 // (drmtap_open) grabs a dma-buf fd + descriptor; the fd is passed out of band
 // (e.g. SCM_RIGHTS) to an unprivileged converter (drmtap_open_render) that
-// EGL-detiles it to linear RGBA. drmtap_grab_desc emits the full plane layout +
+// EGL-detiles it to linear XRGB8888. drmtap_grab_desc emits the full plane layout +
 // HDR state that drmtap_frame_info cannot carry (CCS aux planes, eotf), so a
 // split consumer must use it, not drmtap_grab alone.
 int drmtap_grab_desc(drmtap_ctx *ctx, drmtap_dmabuf_desc *desc,
@@ -305,7 +362,7 @@ int main() {
     // Capture
     drmtap_frame_info frame;
     if (drmtap_grab_mapped(ctx, &frame) == 0) {
-        // frame.data contains linear RGBA
+        // frame.data holds linear XRGB8888 (read frame.format)
         // frame.width, frame.height, frame.stride available
         save_as_png(frame.data, frame.width, frame.height, frame.stride);
         drmtap_frame_release(ctx, &frame);
@@ -385,7 +442,7 @@ This may be added in v2 as an optional `drmtap_wait_vblank(ctx)` that blocks unt
 │                                              │
 │  ✅ Deliver the complete framebuffer         │
 │  ✅ Convert tiled → linear (if needed)       │
-│  ✅ Provide timestamp per frame              │
+│  ✅ Provide fb_id per frame (page flips)     │
 │  ✅ Handle permissions transparently         │
 │  ✅ Detect changed regions (dirty rects)     │
 │                                              │
@@ -463,15 +520,20 @@ libdrmtap/
 │   ├── gpu_nvidia.c             # Nvidia CPU deswizzle fallback
 │   ├── gpu_generic.c            # Generic/VM backend (linear)
 │   ├── cursor.c                 # Hardware cursor capture
-│   └── privilege_helper.c       # Helper spawn + communication
+│   ├── cursor_copy.h            # Cursor readback shared with the helper
+│   ├── layers.h                 # Plane list and the packet between processes
+│   ├── layers_kms.h             # Reads the lit planes of a CRTC (lib + helper)
+│   ├── wire.h                   # Helper socket protocol (SCM_RIGHTS)
+│   ├── drmtap_internal.h        # Internal context struct, not installed
+│   ├── privilege_helper.c       # Helper spawn + communication
+│   └── privilege_helper_stub.c  # Stand-in for -Dhelper=disabled (no fork/exec)
 ├── helper/
-│   └── drmtap-helper.c          # Privileged binary (~800 lines)
-├── tests/
-│   ├── test_enumerate.c         # Tests with vkms
-│   ├── test_capture.c           # Frame capture integration tests
-│   ├── test_formats.c           # Pixel format conversion tests
-│   ├── test_helper.c            # Helper IPC tests
-│   └── test_deswizzle.c         # Tiling conversion unit tests
+│   └── drmtap-helper.c          # Privileged binary (~1250 lines)
+├── tests/                       # test_*.c unit and integration tests (18 files)
+├── examples/                    # screenshot, stream, split, packet, VNC server
+├── fuzz/                        # libFuzzer harnesses (convert, packet)
+├── tools/                       # Version, ABI and helper-path checks, report script
+├── contrib/integrations/        # Integration reference (RustDesk)
 ├── bindings/rust/
 │   ├── libdrmtap-sys/           # Raw FFI bindings (crates.io)
 │   └── libdrmtap/               # Safe Rust wrapper (crates.io)
@@ -503,7 +565,7 @@ Three layers, published on crates.io:
 │  Layer 3: libdrmtap  (safe Rust wrapper)        │
 │  • DrmTap::open(), Frame, Display structs       │
 │  • Drop trait auto-releases frames              │
-│  • Result<T, Error> for all functions            │
+│  • Result<T, Error> for fallible calls          │
 │  ✅ Published: crates.io/crates/libdrmtap       │
 ├─────────────────────────────────────────────────┤
 │  Layer 2: libdrmtap-sys  (hand-written FFI)     │
@@ -519,7 +581,7 @@ Three layers, published on crates.io:
 ```
 
 > ⚠️ **Testing status**: Both crates are published at one shared version
-> (libdrmtap-sys and libdrmtap, 0.5.x) and verified to build/test in CI on Ubuntu 22.04/24.04.
+> (libdrmtap-sys and libdrmtap, 0.6.x) and verified to build/test in CI on Ubuntu 22.04/24.04.
 > Capture is verified here on Intel i915 (Meteor Lake-P, multi-display 4K),
 > Nvidia/Tegra (Jetson Orin Nano, aarch64), virtio-gpu and AMD amdgpu (RX560,
 > Polaris/gfx8). Outside testers have confirmed AMD RX Vega 64 (gfx9) and Intel
@@ -529,12 +591,12 @@ Three layers, published on crates.io:
 
 ```rust
 // libdrmtap-rs — safe Rust wrapper
-use libdrmtap::{Context, Config, Frame, Display, Error};
+use libdrmtap::{DrmTap, Config, Frame, Display, Error};
 
 fn main() -> Result<(), Error> {
-    // Auto-detect GPU and primary display
-    let ctx = Context::open(None)?;
-    println!("GPU: {}", ctx.gpu_driver());
+    // Auto-detect GPU and primary display (or pass Some(Config { .. }))
+    let mut ctx = DrmTap::open(None)?;
+    println!("GPU: {:?}", ctx.gpu_driver()); // Option<String>
 
     // Enumerate displays
     for display in ctx.list_displays()? {
@@ -544,13 +606,17 @@ fn main() -> Result<(), Error> {
 
     // Single frame capture
     let frame = ctx.grab_mapped()?;
-    save_png(frame.data(), frame.width(), frame.height(), frame.stride());
+    if let Some(px) = frame.data() { // Option<&[u8]>, laid out as frame.format()
+        save_png(px, frame.width(), frame.height(), frame.stride());
+    }
     // frame auto-released on drop
 
     // Continuous capture
     while running.load(Ordering::Relaxed) {
         let frame = ctx.grab_mapped()?;
-        encoder.send(frame.data(), frame.width(), frame.height());
+        if let Some(px) = frame.data() {
+            encoder.send(px, frame.width(), frame.height());
+        }
         // frame auto-released on drop
         std::thread::sleep(Duration::from_micros(16666)); // ~60fps
     }
@@ -643,7 +709,7 @@ pthread_mutex_unlock(&my_lock);
 
 ### DMA-BUF Frame Ownership
 
-Frames returned by `drmtap_grab()` contain DMA-BUF file descriptors that must be released via `drmtap_frame_release()`. The library uses internal reference counting to track outstanding frames and prevent leaks.
+Frames returned by `drmtap_grab()` contain DMA-BUF file descriptors that must be released via `drmtap_frame_release()`. Each frame owns its resources through `frame->_priv`; `drmtap_frame_release()` frees them, and nothing tracks a frame that is never released.
 
 ```c
 // ✅ CORRECT: release before next grab
@@ -688,7 +754,7 @@ Compositor (KDE/GNOME) ──► DRM Master ──► WRITES framebuffer
 ```
 
 - The compositor is the **only writer** (DRM Master)
-- All capture tools are **readers** — they open the device read-only
+- All capture tools are **readers**: they never become DRM master, and libdrmtap exports and maps the scanout read-only
 - The kernel allows unlimited concurrent readers
 - `mmap()` of DMA-BUF uses `PROT_READ` (read-only mapping)
 

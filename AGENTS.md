@@ -237,7 +237,7 @@ tests/
 # Unit tests (no hardware needed)
 meson test -C build --suite unit
 
-# Integration tests (need a DRM device): enumerate, capture. CONTRIBUTING.md has
+# Integration tests (need a DRM device): enumerate, planecap, capture. CONTRIBUTING.md has
 # which card they open and when the capture test really grabs.
 sudo modprobe vkms
 meson test -C build --suite integration
@@ -434,7 +434,9 @@ libdrmtap/
 │   └── research/           ← 9 technical research documents (00–08)
 └── .github/
     ├── workflows/ci.yml    ← Build & Test (Ubuntu 22.04/24.04), cppcheck, Rust crate,
-                            version + csrc coherence, CodeQL
+                            version + csrc coherence, helper path check
+                            (CodeQL runs from the repository code-scanning
+                            default setup, not from this file)
     ├── ISSUE_TEMPLATE/
     │   ├── bug_report.md
     │   └── feature_request.md

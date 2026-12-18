@@ -6,7 +6,7 @@
  * SPDX-License-Identifier: MIT
  *
  * Hand-written FFI bindings matching include/drmtap.h
- * These are intentionally minimal — use libdrmtap-rs for safe wrappers.
+ * These are intentionally minimal: use the libdrmtap crate for safe wrappers.
  */
 
 #![allow(non_camel_case_types)]

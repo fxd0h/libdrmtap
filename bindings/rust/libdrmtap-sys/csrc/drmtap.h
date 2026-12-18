@@ -273,7 +273,6 @@ typedef struct {
  * @return 0 on success, negative errno on error
  * @retval -EACCES No permission (helper not found or not configured)
  * @retval -ENODEV Display disconnected or CRTC inactive
- * @retval -EBUSY  Previous frame not released
  */
 int drmtap_grab(drmtap_ctx *ctx, drmtap_frame_info *frame);
 
@@ -284,7 +283,10 @@ int drmtap_grab(drmtap_ctx *ctx, drmtap_frame_info *frame);
  * frame->format: XRGB8888 once converted (detiling, 10/16-bit and FP16
  * reduction, and since 0.6.5 the other 8-bit orders such as XBGR8888 or
  * BGRX8888), or ARGB8888 when the scanout already is. Handles GPU tiling →
- * linear conversion automatically.
+ * linear conversion automatically. Since 0.6.5 a linear scanout in a format
+ * with no CPU conversion (for example RGB565 or a YUV primary) is refused with
+ * -ENOTSUP instead of being returned in its own layout; drmtap_grab() and
+ * drmtap_grab_desc() still hand such a buffer over for a GPU import.
  *
  * frame->data stays valid until drmtap_frame_release() when
  * drmtap_frame_owns_data() returns 1. When it returns 0 the pixels are in
@@ -639,7 +641,8 @@ const char *drmtap_render_node(drmtap_ctx *ctx);
  * the buffer:
  *   - the GPU (EGL) path normalizes every input to XRGB8888, stride width*4,
  *     modifier LINEAR;
- *   - the CPU fallback (used only when no EGL backend is available) also
+ *   - the CPU fallback (used when no EGL backend is available or the EGL
+ *     conversion fails) also
  *     returns LINEAR width*4 pixels, XRGB8888 or ARGB8888 (since 0.6.5 it
  *     reorders XBGR8888, BGRX8888 and the other 8-bit orders too).
  * A well-behaved caller reads frame->format/->stride rather than assuming a
@@ -823,9 +826,9 @@ void drmtap_packet_release(drmtap_packet *pkt);
  *
  * Composition needs the EGL backend. Without it (a -Degl=disabled build, no
  * libEGL, a setuid or file-capability process) the CPU composes layers that are
- * linear 8-bit RGB with no rotation; a packet with any other layer converts the
- * one plane that covers the CRTC (the primary plane when it does, else the topmost
- * covering plane), or fails with a message when none covers it; a one-layer packet
+ * linear XRGB8888, ARGB8888, XBGR8888 or ABGR8888 with no rotation; a packet with
+ * any other layer converts the one plane that covers the CRTC (the primary plane
+ * when it does, else the topmost covering plane), or fails with a message when none covers it; a one-layer packet
  * that cannot be composed converts its layer as its buffer, at its own size; the
  * debug log says which, once per context. A one-layer YUV, 16-bit or 24-bit packet has no such fallback:
  * it fails with -ENOTSUP without EGL.
@@ -1061,15 +1064,17 @@ int drmtap_drm_fd(drmtap_ctx *ctx);
  *
  * Applies to every path that MATERIALIZES pixels, so a caller does not have to
  * know which one ran: the EGL detile, the CPU deswizzle, the 10/16-bit and HDR
- * reductions, and the padded-linear repack. It applies on an unprivileged
- * drmtap_open_render() context too, so the converting half of the split
+ * reductions, the 8-bit reorder, and the padded-linear repack. It applies on an
+ * unprivileged drmtap_open_render() context too, so the converting half of the split
  * (drmtap_convert_dmabuf) can write straight into the consumer's buffer.
  *
- * It does NOT apply when there is nothing to materialize. A linear 8-bit scanout
- * needs no conversion, so the frame is reported where the pixels already are and no
- * conversion destination is chosen at all: that is the mapped scanout on the direct
- * path (already zero-copy, nothing to redirect), and the library receive buffer on
- * the privileged-helper pixel path (where a caller that must own the memory still
+ * It does NOT apply when there is nothing to materialize. A linear XRGB8888 or
+ * ARGB8888 scanout needs no conversion, so the frame is reported where the pixels
+ * already are and no conversion destination is chosen at all (since 0.6.5 a linear
+ * scanout in another 8-bit order, such as XBGR8888 or BGRX8888, is reordered into
+ * the conversion destination like the 10/16-bit reductions): that is the mapped
+ * scanout on the direct path (already zero-copy, nothing to redirect), and the
+ * library receive buffer on the privileged-helper pixel path (where a caller that must own the memory still
  * has to copy). Compare drmtap_frame_info.data against @p dst if your code needs to
  * know which happened.
  *

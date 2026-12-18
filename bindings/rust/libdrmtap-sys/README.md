@@ -67,7 +67,10 @@ DMA-BUF fd via `SCM_RIGHTS`, and copies the pixels of a linear one.
 
 This is what `drmtap_grab_mapped()` returns; `drmtap_grab()` converts nothing and hands
 the scanout over as it is. Frames are 8-bit `XRGB8888` (BGRA in memory), or `ARGB8888`
-when the scanout already is; since 0.6.5 the other 8-bit orders (`XBGR8888`, `BGRX8888`
+when the scanout already is. A linear scanout in a format with no CPU conversion (RGB565, a
+YUV primary) is refused with `-ENOTSUP` by `drmtap_grab_mapped()`, `drmtap_grab_mapped_fast()`
+and the CPU fallback of `drmtap_convert_dmabuf()`; `drmtap_grab()` and `drmtap_grab_desc()`
+still hand such a buffer over for a GPU import. Since 0.6.5 the other 8-bit orders (`XBGR8888`, `BGRX8888`
 and their alpha forms) are reordered too. Tiled and compressed
 framebuffers (Intel X/Y-tiled + CCS, AMD, Nvidia block-linear, virtio/virgl) are
 GPU-detiled through an EGL/GLES2 backend, and **HDR10** scanouts (PQ / BT.2020 —

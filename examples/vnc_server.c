@@ -19,7 +19,8 @@
  * Build:
  *   gcc -o vnc_server vnc_server.c \
  *       $(pkg-config --cflags --libs libdrmtap) \
- *       $(pkg-config --cflags --libs libvncserver)
+ *       $(pkg-config --cflags --libs libvncserver) \
+ *       $(pkg-config --cflags --libs libdrm)
  *
  * Run:
  *   sudo ./vnc_server                # needs uinput access
@@ -43,6 +44,10 @@
 #include <drmtap.h>
 #include <rfb/rfb.h>
 #include <rfb/keysym.h>
+
+/* DRM fourccs, as in <drm_fourcc.h> (not included here) */
+#define FMT_XRGB8888 0x34325258u  /* 'XR24' */
+#define FMT_ARGB8888 0x34325241u  /* 'AR24' */
 
 static volatile int running = 1;
 static int uinput_mouse_fd = -1;
@@ -181,8 +186,11 @@ static int keysym_to_keycode(rfbKeySym keysym) {
         return alpha_keycodes[keysym - XK_a];
     if (keysym >= XK_A && keysym <= XK_Z)
         return alpha_keycodes[keysym - XK_A];
-    if (keysym >= XK_0 && keysym <= XK_9)
-        return KEY_0 + (keysym - XK_0);
+    /* Linux keycodes run KEY_1..KEY_9, then KEY_0 */
+    if (keysym == XK_0)
+        return KEY_0;
+    if (keysym >= XK_1 && keysym <= XK_9)
+        return KEY_1 + (keysym - XK_1);
     if (keysym >= XK_F1 && keysym <= XK_F12)
         return KEY_F1 + (keysym - XK_F1);
 
@@ -313,6 +321,9 @@ int main(int argc, char **argv) {
         drmtap_close(ctx);
         return 1;
     }
+    if (n > 8) {
+        n = 8;  /* the count can exceed max_count */
+    }
 
     for (int i = 0; i < n; i++) {
         printf("  [%d] %s: %ux%u@%uHz (active=%d)\n",
@@ -325,6 +336,16 @@ int main(int argc, char **argv) {
     int ret = drmtap_grab_mapped(ctx, &frame);
     if (ret < 0) {
         fprintf(stderr, "Initial grab failed: %s\n", drmtap_error(ctx));
+        drmtap_close(ctx);
+        return 1;
+    }
+
+    /* The copy below assumes 4-byte BGRX pixels; a format the library does not
+     * convert (e.g. a 16 bpp RGB565 scanout) comes back as-is. */
+    if (frame.format != FMT_XRGB8888 && frame.format != FMT_ARGB8888) {
+        fprintf(stderr, "Unsupported pixel format %.4s (only XRGB8888/ARGB8888)\n",
+                (const char *)&frame.format);
+        drmtap_frame_release(ctx, &frame);
         drmtap_close(ctx);
         return 1;
     }
@@ -366,13 +387,11 @@ int main(int argc, char **argv) {
     server->ptrAddEvent = vnc_ptr_event;
     server->kbdAddEvent = vnc_kbd_event;
 
-    /* VNC password auth */
-    {
-        const char *passwd_file = "/tmp/.drmtap_vnc_passwd";
-        char *passwords[2] = { "drmtap", NULL };
-        rfbEncryptAndStorePasswd(passwords[0], (char *)passwd_file);
-        server->authPasswdData = (void *)passwd_file;
-    }
+    /* VNC password auth, checked in memory: no password file is written
+     * (a fixed path in /tmp, written as root, would follow a planted symlink) */
+    static char *passwords[2] = { "drmtap", NULL };
+    server->authPasswdData = (void *)passwords;
+    server->passwordCheck = rfbCheckPasswordByList;
 
     /* Allocate framebuffer */
     server->frameBuffer = (char *)malloc(screen_width * screen_height * bpp);
@@ -415,7 +434,6 @@ int main(int argc, char **argv) {
     /* Capture loop — uses drmWaitVBlank to sleep until display refresh */
     int fps = 0;
     int skipped = 0;
-    uint32_t last_fb_id = 0;
     time_t last_time = 0;
     int drm_fd = drmtap_drm_fd(ctx);
     int vblank_supported = 1;
@@ -445,18 +463,24 @@ int main(int argc, char **argv) {
             continue;
         }
 
-        /* Skip EGL detiling + memcpy if framebuffer hasn't changed */
-        if (frame.fb_id == last_fb_id) {
+        /* No fb_id "unchanged" check: a compositor can redraw the same
+         * framebuffer, and a composed frame's fb_id does not track a window on
+         * another plane. DRMTAP_SKIP_UNCHANGED=1 is the cheap way to skip a still
+         * screen. Skip a frame whose size or format no longer matches the VNC
+         * framebuffer (a mode change, or one plane returned at its own size). */
+        if (frame.width != (uint32_t)screen_width ||
+            frame.height != (uint32_t)screen_height ||
+            frame.stride < (uint32_t)screen_width * bpp ||
+            (frame.format != FMT_XRGB8888 && frame.format != FMT_ARGB8888)) {
             drmtap_frame_release(ctx, &frame);
             skipped++;
             continue;
         }
-        last_fb_id = frame.fb_id;
 
         if (frame.data) {
             for (int y = 0; y < screen_height; y++) {
                 memcpy(server->frameBuffer + y * screen_width * bpp,
-                       (char *)frame.data + y * stride,
+                       (char *)frame.data + (size_t)y * frame.stride,
                        screen_width * bpp);
             }
             rfbMarkRectAsModified(server, 0, 0, screen_width, screen_height);

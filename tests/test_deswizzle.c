@@ -349,6 +349,10 @@ static void test_convert_same_format(void) {
                                     0x34325258u, 0x34325258u);
     TEST_ASSERT(ret == 0);
     TEST_ASSERT(memcmp(src, dst, sizeof(src)) == 0);
+    /* In place: a no-op, not a self-overlapping memcpy. */
+    TEST_ASSERT(drmtap_convert_format(src, src, w, h, stride, stride,
+                                      0x34325258u, 0x34325258u) == 0);
+    TEST_ASSERT(src[0] == 0x11223344 && src[3] == 0xDDEEFF00);
 
     printf("  PASS: same format copy\n");
 }
