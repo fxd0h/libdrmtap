@@ -297,6 +297,49 @@ static void test_linear_8bit_order_and_refusal(drmtap_ctx *ctx) {
     close(fd);
 }
 
+/* A plane that starts at a non-zero offsets[0] that is not a page multiple, with
+ * other bytes before it. The CPU path must read from the offset: mmap takes only
+ * a page-aligned file offset, and some exporters ignore the file offset anyway,
+ * so the library maps the buffer from its start and adds the offset. */
+static void test_plane_offset(drmtap_ctx *ctx) {
+    printf("test_plane_offset:\n");
+    enum { W = 64, H = 16, OFF = 33024 }; /* 8 pages + 256 bytes */
+    const uint32_t stride = W * 4;
+    static uint32_t buf[(OFF + W * H * 4) / 4];
+    for (size_t i = 0; i < sizeof(buf) / 4; i++) {
+        buf[i] = 0xFFFF00FFu;  /* filler: what a capture ignoring the offset reads */
+    }
+    uint32_t *plane = buf + OFF / 4;
+    for (uint32_t y = 0; y < H; y++) {
+        for (uint32_t x = 0; x < W; x++) {
+            plane[y * W + x] = 0xFF000000u | (x << 16) | (y << 8) | 0x42u;
+        }
+    }
+    int fd = make_pixel_dmabuf(buf, sizeof(buf));
+    if (fd < 0) {
+        printf("  SKIP: no udmabuf / dma-buf source\n");
+        return;
+    }
+    drmtap_dmabuf_desc desc;
+    drmtap_frame_info frame;
+    memset(&desc, 0, sizeof(desc));
+    desc.dma_buf_fd = fd;
+    desc.width = W;
+    desc.height = H;
+    desc.format = FMT_XR24;
+    desc.modifier = 0;
+    desc.num_planes = 1;
+    desc.pitches[0] = stride;
+    desc.offsets[0] = OFF;
+    int ret = drmtap_convert_dmabuf(ctx, &desc, &frame);
+    check(ret == 0, "plane at an unaligned offset converts");
+    if (ret == 0) {
+        check(frame.data && memcmp(frame.data, plane, (size_t)W * H * 4) == 0,
+              "pixels read from offsets[0], not from the start of the buffer");
+    }
+    close(fd);
+}
+
 static void test_linear_xr30(drmtap_ctx *ctx) {
     printf("test_linear_xr30:\n");
     enum { W = 16, H = 8 };
@@ -445,6 +488,7 @@ int main(void) {
     test_grab_guard(ctx, render_only);
     test_linear_xrgb8888(ctx);
     test_linear_8bit_order_and_refusal(ctx);
+    test_plane_offset(ctx);
     test_padded_stride_passthrough(ctx);
     test_linear_xr30(ctx);
     test_hdr_pq_xr30(ctx);

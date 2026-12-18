@@ -793,15 +793,35 @@ static int virtio_transfer_from_host(drmtap_ctx *ctx, uint32_t handle,
 #endif
 }
 
+/* Map `len` bytes of a plane that starts `plane_off` bytes into the object behind
+ * fd, the object starting at file offset `fd_base` (0 for a dma-buf, the
+ * MODE_MAP_DUMB offset for a dumb buffer). The mapping starts at the object and
+ * the offset is added in memory: mmap takes only a page-aligned file offset, and
+ * some dma-buf exporters (vkms, measured) ignore the file offset and map the
+ * object from its first byte anyway. Returns the plane pointer or MAP_FAILED;
+ * *base and *base_len are what munmap takes. */
+static void *map_plane(int fd, uint64_t fd_base, uint64_t plane_off, size_t len,
+                       void **base, size_t *base_len) {
+    *base = mmap(NULL, (size_t)plane_off + len, PROT_READ, MAP_SHARED, fd, (off_t)fd_base);
+    if (*base == MAP_FAILED) {
+        *base_len = 0;
+        return MAP_FAILED;
+    }
+    *base_len = (size_t)plane_off + len;
+    return (uint8_t *)*base + plane_off;
+}
 // Map a GEM handle via the dumb buffer path (DRM fd, not prime fd)
-static void *virtio_dumb_mmap(drmtap_ctx *ctx, uint32_t handle, size_t size) {
+static void *virtio_dumb_mmap(drmtap_ctx *ctx, uint32_t handle, uint64_t plane_off,
+                              size_t size, void **base, size_t *base_len) {
     struct drm_mode_map_dumb map = {0};
     map.handle = handle;
+    *base = MAP_FAILED;
+    *base_len = 0;
     if (drmIoctl(ctx->drm_fd, DRM_IOCTL_MODE_MAP_DUMB, &map) != 0) {
         drmtap_debug_log(ctx, "MODE_MAP_DUMB failed: %s", strerror(errno));
         return MAP_FAILED;
     }
-    return mmap(NULL, size, PROT_READ, MAP_SHARED, ctx->drm_fd, map.offset);
+    return map_plane(ctx->drm_fd, map.offset, plane_off, size, base, base_len);
 }
 
 /* ========================================================================= */
@@ -1990,18 +2010,29 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
              * black (host-side resource), so force the GPU EGL readback path. */
             int is_virgl = (hresult.wire.flags & HELPER_FLAG_VIRGL) != 0;
             int pret = 0;  /* gpu_auto_process result (propagated for virgl) */
-            size_t mmap_size = (size_t)frame->stride * frame->height;
-
-            /* mmap the DMA-BUF in the parent */
-            void *mapped = mmap(NULL, mmap_size, PROT_READ, MAP_SHARED,
-                                dmabuf_fd, 0);
-
+            /* The plane starts at offsets[0] inside the exported buffer: the
+             * same offset the EGL import uses (ctx->fb2_offsets, from this
+             * process's own GETFB2). Map from the start through the end of the
+             * frame and point at the plane, after checking that it fits in the
+             * dma-buf, so a short buffer fails instead of faulting on read. */
+            const size_t plane_off = ctx->fb2_offsets[0];
+            size_t mmap_size = plane_off + (size_t)frame->stride * frame->height;
+            void *mapped = MAP_FAILED;
+            off_t buf_size = lseek(dmabuf_fd, 0, SEEK_END);
+            if (buf_size < 0 || (uint64_t)mmap_size <= (uint64_t)buf_size) {
+                /* lseek may be unsupported on an exporter: let mmap decide then. */
+                mapped = mmap(NULL, mmap_size, PROT_READ, MAP_SHARED, dmabuf_fd, 0);
+            } else {
+                drmtap_debug_log(ctx, "helper V3: plane offset %zu + %zu bytes is past "
+                                 "the dma-buf (%lld bytes), no CPU mapping",
+                                 plane_off, mmap_size - plane_off, (long long)buf_size);
+            }
             priv->prime_fd = dmabuf_fd;
 
             if (mapped != MAP_FAILED) {
                 priv->mapped = mapped;
                 priv->mapped_size = mmap_size;
-                frame->data = mapped;
+                frame->data = (uint8_t *)mapped + plane_off;
                 frame->dma_buf_fd = dmabuf_fd;
                 frame->_priv = priv;
 
@@ -2018,7 +2049,7 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
                     dmabuf_fd, mmap_size);
 
                 if (do_mmap) {
-                    pret = gpu_auto_process(ctx, mapped, frame, is_virgl);
+                    pret = gpu_auto_process(ctx, frame->data, frame, is_virgl);
                 }
             } else {
                 /* mmap failed — still have the fd for EGL zero-copy */
@@ -2133,6 +2164,8 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
     if (do_mmap) {
         size_t size = (size_t)fb2->pitches[0] * fb2->height;
         void *mapped = MAP_FAILED;
+        void *map_base = MAP_FAILED;  /* for munmap: page-aligned */
+        size_t map_len = 0;
 
         /* virtio_gpu special path: transfer from host first, then dumb mmap */
         if (is_virtio_gpu(ctx)) {
@@ -2142,7 +2175,8 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
                 drmtap_debug_log(ctx,
                     "virtio transfer failed, trying standard mmap");
             } else {
-                mapped = virtio_dumb_mmap(ctx, fb2->handles[0], size);
+                mapped = virtio_dumb_mmap(ctx, fb2->handles[0], fb2->offsets[0], size,
+                                          &map_base, &map_len);
                 if (mapped != MAP_FAILED) {
                     drmtap_debug_log(ctx,
                         "virtio: dumb-mapped %zu bytes at %p", size, mapped);
@@ -2180,8 +2214,7 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
          * only START that may be issued is the recorded one below, which
          * release matches with a SYNC_END. */
         if (mapped == MAP_FAILED) {
-            mapped = mmap(NULL, size, PROT_READ, MAP_SHARED,
-                          prime_fd, fb2->offsets[0]);
+            mapped = map_plane(prime_fd, 0, fb2->offsets[0], size, &map_base, &map_len);
         }
 
         if (mapped == MAP_FAILED) {
@@ -2219,8 +2252,8 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
              * frame, including when the mmap above failed and EGL took over. */
             if (!gtt_linear) {
                 priv->sync_started = (dmabuf_sync_start(prime_fd) == 0);
-                priv->mapped = mapped;
-                priv->mapped_size = size;
+                priv->mapped = map_base;
+                priv->mapped_size = map_len;
             }
             frame->data = mapped;
             drmtap_debug_log(ctx, "mapped %zu bytes at %p", size, mapped);
@@ -2891,7 +2924,7 @@ void drmtap_fast_cleanup(drmtap_ctx *ctx) {
     for (int i = 0; i < DRMTAP_FAST_SLOTS; i++) {
         if (ctx->fast_slots[i].mmap_ptr &&
             ctx->fast_slots[i].mmap_ptr != MAP_FAILED) {
-            munmap(ctx->fast_slots[i].mmap_ptr, ctx->fast_slots[i].mmap_size);
+            munmap(ctx->fast_slots[i].map_base, ctx->fast_slots[i].map_len);
         }
         if (ctx->fast_slots[i].prime_fd >= 0) {
             close(ctx->fast_slots[i].prime_fd);
@@ -2935,7 +2968,7 @@ static int find_or_alloc_slot(drmtap_ctx *ctx, uint32_t fb_id) {
     }
     if (ctx->fast_slots[0].mmap_ptr &&
         ctx->fast_slots[0].mmap_ptr != MAP_FAILED) {
-        munmap(ctx->fast_slots[0].mmap_ptr, ctx->fast_slots[0].mmap_size);
+        munmap(ctx->fast_slots[0].map_base, ctx->fast_slots[0].map_len);
     }
     if (ctx->fast_slots[0].prime_fd >= 0) {
         close(ctx->fast_slots[0].prime_fd);
@@ -3315,6 +3348,8 @@ static int drmtap_grab_mapped_fast_impl(drmtap_ctx *ctx, drmtap_frame_info *fram
     /* mmap */
     size_t size = (size_t)fb2->pitches[0] * fb2->height;
     void *mapped = MAP_FAILED;
+    void *map_base = MAP_FAILED;  /* for munmap: page-aligned */
+    size_t map_len = 0;
     // Whether the START below succeeded. It is taken before the slot is stored,
     // so it is carried here and recorded when it is.
     int sync_started = 0;
@@ -3323,7 +3358,8 @@ static int drmtap_grab_mapped_fast_impl(drmtap_ctx *ctx, drmtap_frame_info *fram
         ret = virtio_transfer_from_host(ctx, fb2->handles[0],
                                          fb2->width, fb2->height);
         if (ret >= 0) {
-            mapped = virtio_dumb_mmap(ctx, fb2->handles[0], size);
+            mapped = virtio_dumb_mmap(ctx, fb2->handles[0], fb2->offsets[0], size,
+                                      &map_base, &map_len);
         }
     }
 
@@ -3336,14 +3372,13 @@ static int drmtap_grab_mapped_fast_impl(drmtap_ctx *ctx, drmtap_frame_info *fram
          * no second START follows a successful mmap here. It must stay, and it
          * must be recorded so an END follows exactly once. */
         sync_started = (dmabuf_sync_start(prime_fd) == 0);
-        mapped = mmap(NULL, size, PROT_READ, MAP_SHARED,
-                      prime_fd, fb2->offsets[0]);
+        mapped = map_plane(prime_fd, 0, fb2->offsets[0], size, &map_base, &map_len);
         /* Test hook (drmtap_force_mmap_fail): drop a successful mapping so the
          * EGL fd fallback is exercised on a GPU whose scanout IS CPU-mappable.
          * Inside this block on purpose, so a forced failure takes exactly the
          * same path as a real one, sticky flag and log line included. */
         if (mapped != MAP_FAILED && drmtap_force_mmap_fail()) {
-            munmap(mapped, size);
+            munmap(map_base, map_len);
             mapped = MAP_FAILED;
             errno = ENOTSUP;
         }
@@ -3443,6 +3478,8 @@ static int drmtap_grab_mapped_fast_impl(drmtap_ctx *ctx, drmtap_frame_info *fram
     ctx->fast_slots[slot].sync_started = sync_started;
     ctx->fast_slots[slot].mmap_ptr = mapped;
     ctx->fast_slots[slot].mmap_size = size;
+    ctx->fast_slots[slot].map_base = map_base;
+    ctx->fast_slots[slot].map_len = map_len;
     /* Cache the SCANNED-OUT width, so every later cache hit replays the narrowed
      * geometry without paying another plane query on the hot path, and keep the
      * framebuffer width beside it for anything that describes the BUFFER rather than
@@ -3766,9 +3803,11 @@ static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc 
             close(ifd);
         }
     }
+    void *map_base = MAP_FAILED;  /* for munmap: page-aligned */
+    size_t map_len = 0;
     void *mapped = gtt_base ? (void *)((uint8_t *)gtt_base + desc->offsets[0])
-                            : mmap(NULL, map_size, PROT_READ, MAP_SHARED,
-                                   desc->dma_buf_fd, desc->offsets[0]);
+                            : map_plane(desc->dma_buf_fd, 0, desc->offsets[0], map_size,
+                                        &map_base, &map_len);
     if (mapped == MAP_FAILED) {
         int mmap_errno = errno;
         dmabuf_sync_end(desc->dma_buf_fd);
@@ -3826,7 +3865,7 @@ static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc 
     if (gtt_base) {
         munmap(gtt_base, gtt_len);
     } else {
-        munmap(mapped, map_size);
+        munmap(map_base, map_len);
     }
 
     if (ret == 0 && !frame->data) {

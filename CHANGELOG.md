@@ -38,6 +38,23 @@ The 8-bit orders other than `XRGB8888`/`ARGB8888` now come out of `drmtap_grab_m
   library swapped captures the greeter and the session on `bochs` and `vkms` at 30 fps. On
   Meteor Lake (`XRGB8888`, dma-buf path) RustDesk captures as with 0.6.4, libEGL 0 in its root
   service.
+### Fixed: a plane at a non-zero `offsets[0]` was read from the wrong place
+- The helper path ignored the plane offset: V2 sent the pixels from the first byte of the
+  buffer, and the CPU mapping of a V3 dma-buf started at 0. The direct path passed the
+  offset to `mmap`, which takes only a page-aligned file offset, and some exporters (vkms,
+  measured) ignore that offset and map the buffer from its start anyway. A framebuffer
+  whose plane does not start at byte 0 (an ARM display engine, a buffer with a header)
+  came out shifted, or with no frame at all.
+- Every CPU mapping of a plane (`drmtap_grab_mapped()`, `drmtap_grab_mapped_fast()`, the
+  CPU path of `drmtap_convert_dmabuf()`, virtio dumb buffers) now maps the buffer from its
+  start and adds `offsets[0]`, and the helper sends the frame from the offset. The V3 path
+  checks that the plane fits in the dma-buf before reading it. The EGL import already
+  passed the offset.
+- Measured with a test framebuffer whose plane starts at 32768 and at 33024 bytes (vkms
+  and virtio-gpu, direct and through the helper, with and without EGL): every case reads
+  the plane exactly, where 0.6.4 read the bytes before it or returned no frame. On the
+  Orin (`offsets[0]` is 0 there) the capture is the same as before. New test:
+  `test_plane_offset`.
 ### Removed: dead code, no API change
 - `gpu_generic.c` and the per-vendor `*_process()` functions in `gpu_intel.c`, `gpu_amd.c`
   and `gpu_nvidia.c`: nothing called them, every frame goes through `drm_grab.c`. The

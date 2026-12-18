@@ -797,7 +797,13 @@ static int grab_and_send(int sock, int drm_fd, uint32_t target_crtc, int is_virt
     }
 
     /* Build metadata from the framebuffer (independent of how we move pixels). */
-    mapped_size = (size_t)fb2->pitches[0] * fb2->height;
+    /* The pixels start at offsets[0] inside the buffer, not at its first byte
+     * (ARM display engines and some compositors place the plane after a header
+     * or at an aligned offset). Map through the end of the frame and send from
+     * there; the kernel refuses a mapping larger than the object. */
+    const size_t frame_bytes = (size_t)fb2->pitches[0] * fb2->height;
+    const size_t plane_off = fb2->offsets[0];
+    mapped_size = plane_off + frame_bytes;
     struct grab_metadata meta = {0};
     meta.width = fb2->width;
     meta.height = fb2->height;
@@ -903,19 +909,20 @@ static int grab_and_send(int sock, int drm_fd, uint32_t target_crtc, int is_virt
         goto out;
     }
     meta.flags = 0;
-    meta.data_size = (uint32_t)mapped_size;
+    meta.data_size = (uint32_t)frame_bytes;
+    const uint8_t *frame_px = (const uint8_t *)mapped + plane_off;
 
     /* Debug: print pixel values to verify freshness */
     {
         static int frame_num = 0;
         frame_num++;
         if (frame_num <= 5 || frame_num % 60 == 0) {
-            uint32_t *pixels = (uint32_t *)mapped;
+            const uint32_t *pixels = (const uint32_t *)frame_px;
             uint32_t stride_px = meta.stride / 4;
             uint32_t p_top = pixels[960 < (meta.stride/4) ? 960 : 0];
-            uint32_t p_clock = (94 * stride_px + 960 < mapped_size/4) ?
+            uint32_t p_clock = (94 * stride_px + 960 < frame_bytes/4) ?
                                pixels[94 * stride_px + 960] : 0;
-            uint32_t p_mid = (500 * stride_px + 960 < mapped_size/4) ?
+            uint32_t p_mid = (500 * stride_px + 960 < frame_bytes/4) ?
                              pixels[500 * stride_px + 960] : 0;
             fprintf(stderr,
                 "drmtap-helper: frame=%d fb=%u mod=0x%lx top=%08x clock=%08x mid=%08x\n",
@@ -926,7 +933,7 @@ static int grab_and_send(int sock, int drm_fd, uint32_t target_crtc, int is_virt
 
     ret = send_all(sock, &meta, sizeof(meta));
     if (ret == 0) {
-        ret = send_all(sock, mapped, mapped_size);
+        ret = send_all(sock, frame_px, frame_bytes);
     }
 
     /* Cleanup — munmap but DON'T close drm_fd (it's persistent). */
