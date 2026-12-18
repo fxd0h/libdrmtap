@@ -1273,6 +1273,12 @@ static int compose_layers_cpu(drmtap_ctx *ctx, const drmtap_layer_set *s, void *
     }
     for (uint32_t i = 0; i < s->count; i++) {
         const drmtap_layer *l = &s->layers[i];
+        /* The CPU compose reads rows as 32-bit words. */
+        if ((l->offsets[0] | l->pitches[0]) & 3u) {
+            drmtap_set_error(ctx, "layers: layer %u offset %u or pitch %u is not "
+                             "4-byte aligned", i, l->offsets[0], l->pitches[0]);
+            return -EINVAL;
+        }
         size_t n = (size_t)l->offsets[0] + (size_t)l->pitches[0] * l->fb_height;
         if (n > need[l->fd_index[0]]) {
             need[l->fd_index[0]] = n;
@@ -2065,6 +2071,13 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
 
                 if (do_mmap) {
                     pret = gpu_auto_process(ctx, NULL, frame, is_virgl);
+                    /* A linear scanout with no EGL returns 0 with no pixels:
+                     * report the missing mapping, as the direct path does. */
+                    if (pret == 0 && !frame->data) {
+                        drmtap_set_error(ctx, "helper V3: no CPU mapping of the dma-buf "
+                                         "and no GPU conversion");
+                        pret = -EIO;
+                    }
                 }
             }
 
@@ -2909,7 +2922,14 @@ int drmtap_frame_owns_data(const drmtap_frame_info *frame) {
         return 0;
     }
     const frame_priv_t *priv = (const frame_priv_t *)frame->_priv;
-    return priv && priv->mapped && frame->data == priv->mapped;
+    /* The plane starts offsets[0] past the mapping base, so test the range. A
+     * conversion writes into another buffer, which never falls inside it. */
+    if (!priv || priv->mapped == MAP_FAILED || !priv->mapped || priv->mapped_size == 0) {
+        return 0;
+    }
+    const uint8_t *b = (const uint8_t *)priv->mapped;
+    const uint8_t *d = (const uint8_t *)frame->data;
+    return d >= b && d < b + priv->mapped_size;
 }
 
 /* ========================================================================= */
@@ -3761,6 +3781,14 @@ static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc 
         drmtap_set_error(ctx, "convert: dma-buf size unknown or too small for the "
                          "declared geometry (buffer %lld bytes, need offset %u "
                          "+ %zu)", (long long)fd_size, desc->offsets[0], map_size);
+        return -EINVAL;
+    }
+    /* The CPU converters read rows as 32-bit words, so a descriptor from
+     * another process must keep the plane and every row 4-byte aligned. */
+    if ((desc->offsets[0] | desc->pitches[0]) & 3u) {
+        dmabuf_sync_end(desc->dma_buf_fd);
+        drmtap_set_error(ctx, "convert: offset %u or pitch %u is not 4-byte aligned",
+                         desc->offsets[0], desc->pitches[0]);
         return -EINVAL;
     }
     /* i915 with bit-6 swizzle: read through the GTT instead, see
