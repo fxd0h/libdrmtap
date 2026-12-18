@@ -39,7 +39,9 @@
  *   build/split_capture            # auto-detect
  *   DRM_DEVICE=/dev/dri/card1 build/split_capture
  *
- * DRM_DEVICE picks the exporter's card only. The converter calls
+ * DRM_DEVICE picks the exporter's card only, and only when it runs unprivileged:
+ * as root the library ignores it, so a privileged exporter sets
+ * drmtap_config.device_path instead. The converter calls
  * drmtap_open_render(NULL), which auto-selects a render node; on a multi-GPU
  * host a real consumer passes the exporting device's node instead
  * (drmtap_render_node() on the capture context names it).

@@ -20,7 +20,9 @@
  * plane that is the screen comes back as its buffer, XRGB8888 or ARGB8888).
  * The converter's drmtap_open_render(NULL) auto-selects that render node; on a
  * multi-GPU host pass the exporting device's node instead (drmtap_render_node()
- * on the capture context names it). DRM_DEVICE below picks the exporter's card only.
+ * on the capture context names it). DRM_DEVICE below picks the exporter's card only,
+ * and only when it runs unprivileged: as root the library ignores it, so a
+ * privileged exporter sets drmtap_config.device_path instead.
  *
  * Compared with examples/split_capture.c (drmtap_grab_desc + one fd), this also
  * captures a window the compositor put on its own plane (an overlay, or an
