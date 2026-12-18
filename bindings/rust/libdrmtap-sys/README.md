@@ -1,6 +1,6 @@
 # libdrmtap-sys
 
-Raw FFI bindings for [libdrmtap](https://github.com/fxd0h/libdrmtap) — a C library for capturing Linux screen framebuffers via DRM/KMS.
+Raw FFI bindings for [libdrmtap](https://github.com/fxd0h/libdrmtap), a C library for capturing Linux screen framebuffers via DRM/KMS.
 
 ## What is libdrmtap?
 
@@ -11,7 +11,7 @@ libdrmtap captures screen contents at the kernel level using DRM/KMS APIs. Unlik
 - **On Wayland** (bypasses the compositor security model)
 - **Headless** (no display server needed)
 
-## ⚠️ Testing Status
+## Testing status
 
 > **Verified here:** Intel Meteor Lake-P (`i915`, multiple displays up to
 > 3840x2160, EGL detiling of the tiled/compressed framebuffer), AMD RX560
@@ -27,7 +27,7 @@ libdrmtap captures screen contents at the kernel level using DRM/KMS APIs. Unlik
 >
 > All of it depends on the EGL detile backend, which this crate always compiles
 > in (`build.rs` defines `HAVE_EGL`). It therefore needs the EGL and GLES2
-> headers at build time — `libegl-dev` and `libgles2-mesa-dev` on Debian/Ubuntu —
+> headers at build time (`libegl-dev` and `libgles2-mesa-dev` on Debian/Ubuntu),
 > and `cargo build` fails outright without them rather than producing a
 > CPU-only library. `-Degl=enabled` is the equivalent for a Meson build of the C
 > library and does not apply here.
@@ -39,11 +39,11 @@ libdrmtap captures screen contents at the kernel level using DRM/KMS APIs. Unlik
 
 - Linux with DRM/KMS support, kernel 5.7+: capture calls `GETFB2` for every
   framebuffer, linear ones included (Ubuntu 20.04 has it backported to its 5.4)
-- A C compiler — the embedded C sources are compiled statically at build time.
+- A C compiler: the embedded C sources are compiled statically at build time.
   There is **no** system `libdrmtap` install, `meson install`, or `pkg-config`
   lookup of a shared library.
 - `libdrm` development headers (located via `pkg-config`), plus the EGL and
-  OpenGL ES 2 headers, plus libseccomp and libcap and their `-dev` headers — the
+  OpenGL ES 2 headers, plus libseccomp and libcap and their `-dev` headers; the
   crate links libdrm, libseccomp and libcap. libEGL and libGLESv2 are never
   linked: they are `dlopen`ed lazily as `libEGL.so.1` and `libGLESv2.so.2`, so
   the headers are a build requirement and those two shared libraries are a
@@ -73,7 +73,7 @@ and the CPU fallback of `drmtap_convert_dmabuf()`; `drmtap_grab()` and `drmtap_g
 still hand such a buffer over for a GPU import. Since 0.6.5 the other 8-bit orders (`XBGR8888`, `BGRX8888`
 and their alpha forms) are reordered too. Tiled and compressed
 framebuffers (Intel X/Y-tiled + CCS, AMD, Nvidia block-linear, virtio/virgl) are
-GPU-detiled through an EGL/GLES2 backend, and **HDR10** scanouts (PQ / BT.2020 —
+GPU-detiled through an EGL/GLES2 backend, and **HDR10** scanouts (PQ / BT.2020,
 `AR30`/`XR30`/`AB30`/`XB30` and 16-bit `XR48`/`AR48`/`XB48`/`AB48`) are tone-mapped to SDR when
 the connector advertises HDR (`HDR_OUTPUT_METADATA`): the CRTC `GAMMA_LUT` when a
 compositor such as KWin 6 programs the PQ curve there (skipped, with the colours

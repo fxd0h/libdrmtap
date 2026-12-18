@@ -1,14 +1,15 @@
 # libdrmtap
 
-Safe Rust wrapper for [libdrmtap](https://github.com/fxd0h/libdrmtap) — DRM/KMS screen capture for Linux.
+Safe Rust wrapper for [libdrmtap](https://github.com/fxd0h/libdrmtap), DRM/KMS screen capture for Linux.
 
-Capture the screen at the kernel level: login screens, Wayland, headless — no user prompts.
+Capture the screen at the kernel level: login screens, Wayland, headless, with no user prompts.
 
 `grab_mapped()` returns 8-bit frames, 4 bytes per pixel: BGRA (`XRGB8888`), or
-`ARGB8888` when the scanout already is (`Frame::format()` says which). A linear scanout in a
-format with no CPU conversion (RGB565, a YUV primary) makes the grab fail with an `ENOTSUP`
-error; `grab()` and `grab_desc()` still hand such a buffer over for a GPU import. Since 0.6.5 the
-other 8-bit orders (`XBGR8888`, `BGRX8888` and their alpha forms) are reordered too. Tiled/compressed framebuffers are GPU-detiled,
+`ARGB8888` when the scanout already is (`Frame::format()` says which). Since 0.6.5 the other
+8-bit orders (`XBGR8888`, `BGRX8888` and their alpha forms) are reordered to `XRGB8888` too. A
+linear scanout in a format with no CPU conversion (RGB565, a YUV primary) makes the grab fail
+with an `ENOTSUP` error; `grab()` and `grab_desc()` still hand such a buffer over for a GPU
+import. Tiled/compressed framebuffers are GPU-detiled,
 and **HDR** scanouts (BT.2020, PQ or since 0.6.2 HLG) are tone-mapped to SDR when the
 connector reports HDR; a `P010` video plane is decoded on the GPU and needs the EGL backend.
 The CRTC `GAMMA_LUT` that KWin 6
@@ -19,7 +20,7 @@ render to an FP16 or RGB10_A2 target; without one each plane is tone-mapped firs
 transparent window over an HDR desktop comes out somewhat off. `grab()` converts nothing: its
 frame is the scanout as it is, in the format `Frame::format()` names.
 
-## ⚠️ Testing Status
+## Testing status
 
 > **Verified here:** Intel Meteor Lake-P (`i915`, multi-display 4K, EGL
 > detiling), AMD RX560 (Polaris/gfx8), NVIDIA Jetson Orin Nano (`nvidia-drm`,
@@ -46,7 +47,7 @@ libdrmtap = "0.6"
 ```
 
 This pulls in `libdrmtap-sys`, which embeds and statically compiles the C
-sources (and the privilege helper) — no system `libdrmtap` install needed.
+sources (and the privilege helper), so no system `libdrmtap` install needed.
 
 ## Example
 
@@ -78,35 +79,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Features
 
-- **`DrmTap::open()`** — auto-detect GPU and display
-- **`grab()`** — usually a zero-copy DMA-BUF fd (for hardware encoders). Not always: on a
+- **`DrmTap::open()`**: auto-detect GPU and display
+- **`grab()`**: usually a zero-copy DMA-BUF fd (for hardware encoders). Not always: on a
   screen of several planes (0.6.0) the planes are composed and the frame holds pixels with no
   fd, and through the helper a linear scanout on a GPU other than virtio-gpu comes back as
   copied pixels, raw and unconverted, with no fd
 - The multi-plane split (`drmtap_grab_packet()` / `drmtap_convert_packet()`, 0.6.0) has no safe
   API in this crate yet; it is reachable only through the raw `libdrmtap-sys` FFI
-- **`grab_desc()`** (since 0.5.7) — the same zero-copy grab plus a `DmabufDesc`: the plane layout
+- **`grab_desc()`** (since 0.5.7) returns the same zero-copy grab plus a `DmabufDesc`: the plane layout
   (`num_planes`/`offsets`/`pitches`) and HDR state that a `Frame` does not carry. Without them a
   compressed (Intel CCS) or HDR scanout cannot be imported at all, because you hold the fd and no
   way to know where the planes sit inside it. The descriptor deliberately carries **no file
   descriptor**: it is metadata only, so it is safe to serialize, and the fd travels out of band over
   `SCM_RIGHTS` as the C header prescribes. It cannot carry the CRTC `GAMMA_LUT` either, so a
   KWin 6 HDR scanout converted from it comes out oversaturated; the packet split carries the LUT
-- **`Frame::dma_buf_borrowed_fd()`** (since 0.5.7) — the fd as a `BorrowedFd` tied to the frame,
+- **`Frame::dma_buf_borrowed_fd()`** (since 0.5.7): the fd as a `BorrowedFd` tied to the frame,
   `None` on the mapped paths where there is none. **`Frame::try_clone_fd()`** returns an `OwnedFd`
   for the case where it must outlive the frame; it dups, because the frame closes its own on drop.
   The older `dma_buf_fd() -> i32` is deprecated: an integer expresses neither the ownership nor the
   lifetime, and `-1` in it means "no DMA-BUF" rather than being a descriptor
-- **`grab_mapped()`** — pixel data for software access. Since 0.5.11 the next grab cannot overwrite
+- **`grab_mapped()`**: pixel data for software access. Since 0.5.11 the next grab cannot overwrite
   or free a frame's pixels: a conversion writes into a buffer the frame owns, pixels still in the
   context's memory are copied into one, and a dropped frame leaves its buffer to the next grab. A
   frame mapped straight from a linear XRGB8888 or ARGB8888 scanout is a view of that buffer, not a
-  copy; a linear scanout in any other format is converted into a buffer the frame owns.
+  copy; a linear scanout in another format the CPU can convert is converted into a buffer the
+  frame owns.
   `DRMTAP_SKIP_UNCHANGED=1` (0.5.13) has no effect here: each frame converts into its own buffer, and the
   skip only applies to the context buffer of the C API
-- **`get_cursor()`** — cursor plane position (top-left of the image, in the CRTC's physical pixels) + ARGB image. On bare-metal drivers the hotspot reads `0`, and the `Cursor::hot_x` documentation gives the two ways to recover one. **`Cursor::hotspot_from_driver()`** (since 0.5.6) says whether that `0` is the driver's own answer: `Some(true)` means both `HOTSPOT_X` and `HOTSPOT_Y` were read, so `hot_x`/`hot_y` are the driver's coordinates even at `(0, 0)`; `Some(false)` means **at least one** was absent, so they carry no information and a hotspot has to be estimated; `None` means nothing recorded an answer for that sample, which is not the same as `Some(false)`
-- **`list_displays()`** — enumerate connected monitors
-- **`displays_changed()`** — hotplug detection
+- **`get_cursor()`**: cursor plane position (top-left of the image, in the CRTC's physical pixels) + ARGB image. On bare-metal drivers the hotspot reads `0`, and the `Cursor::hot_x` documentation gives the two ways to recover one. **`Cursor::hotspot_from_driver()`** (since 0.5.6) says whether that `0` is the driver's own answer: `Some(true)` means both `HOTSPOT_X` and `HOTSPOT_Y` were read, so `hot_x`/`hot_y` are the driver's coordinates even at `(0, 0)`; `Some(false)` means **at least one** was absent, so they carry no information and a hotspot has to be estimated; `None` means nothing recorded an answer for that sample, which is not the same as `Some(false)`
+- **`list_displays()`**: enumerate connected monitors
+- **`displays_changed()`**: hotplug detection
 - **`plane_rotation()`** (since 0.5.8): the DRM `rotation` bitmask the primary plane scans out with, read now, for the plane the last grab read from. `Some(0x1)` is rotate-0, `Some(0x4)` rotate-180 and so on (a reflection adds `0x10`/`0x20`). `None` means the plane has no `rotation` property: it cannot have turned the scanout, so treat it as rotate-0. No plane bound, or a property set that could not be read, is an `Err`. A frame from a plane at rotate-0 (or `None`) arrives turned by the whole output transform and has to be turned back by it; a frame from a plane that rotated or reflected is already upright and is left alone. Measured: mutter on i915 turns 180 in hardware (`0x4`, the scanout is upright); KWin on amdgpu turns in software (`0x1`, the scanout is upside down).
 - **`crtc_refresh()`** (since 0.5.9): the exact refresh of the captured CRTC, in hertz, as the reduced fraction `(num, den)` of its current mode. A 59.94 Hz 1080p mode reads `(148352, 2475)` and a 23.976 Hz one `(296704, 12375)`, where `Display::refresh_hz` rounds to 60 and 24. No connector probe: once the CRTC is known it is one mode read, so it can be called again to follow a mode change. `None` when the CRTC has no mode (disabled); an `Err` when it cannot be read. On a context opened with `crtc_id` 0 the first call picks the CRTC a grab would pick, and with no CRTC to pick that is an `Err` (ENOENT), not `None`. Measured on i915: `(60, 1)` at 1920x1080@60, `(6750000, 112463)` (60.0197 Hz) at 1280x1024, `(131375, 4382)` (29.9806 Hz) at 3840x2160@30.
 - **`set_sdr_white()`** (since 0.6.2): the SDR white in nits that HDR -> SDR tone-mapping (PQ and HLG) maps to
@@ -115,7 +117,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   that the CPU detile does not undo. `grab_mapped()` in a process that captures directly reads
   such a buffer through the GTT (0.6.2); a grab through `drmtap-helper` does not, so there it
   needs EGL. Not measured on a machine that swizzles
-- **`Error::io_error()`** (since 0.5.7) — the error as an `io::Error` when it really is an errno.
+- **`Error::io_error()`** (since 0.5.7): the error as an `io::Error` when it really is an errno.
   Not every negative return is one: `drmtap_drm_fd()` uses a bare `-1` as a sentinel, so that value
   answers `None` rather than being rendered as `EPERM`, an error nothing reported. The `code` field
   is unchanged
@@ -132,7 +134,7 @@ them.
 
 ## Optional features
 
-- **`drm-fourcc`** — adds `Frame::drm_format()` and `DmabufDesc::drm_format()`, returning
+- **`drm-fourcc`**: adds `Frame::drm_format()` and `DmabufDesc::drm_format()`, returning
   `drm_fourcc::DrmFormat`. Off by default on purpose: a third-party type in a public signature ties
   this crate's semver to that crate's, permanently, and this wrapper sits under a capture library
   other people pin. `format()` stays a `u32` for everyone, and `Frame`'s `Debug` already prints the
