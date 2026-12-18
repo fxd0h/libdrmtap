@@ -193,7 +193,7 @@ static void convert_ar30_to_xrgb8888(const void *src, void *dst,
 }
 
 /* The 8-bit RGB orders other than X/ARGB8888, as the 32-bit word they define. */
-enum rgb8_order { RGB8_XBGR, RGB8_BGRX, RGB8_RGBX };
+typedef enum { DRMTAP_RGB8_XBGR, DRMTAP_RGB8_BGRX, DRMTAP_RGB8_RGBX } rgb8_order_t;
 
 /**
  * Reorder an 8-bit RGB scanout (XB24/AB24, BX24/BA24, RX24/RA24) to ARGB8888.
@@ -203,7 +203,7 @@ enum rgb8_order { RGB8_XBGR, RGB8_BGRX, RGB8_RGBX };
 static void convert_rgb8_to_argb(const void *src, void *dst,
                                  uint32_t width, uint32_t height,
                                  uint32_t src_stride, uint32_t dst_stride,
-                                 enum rgb8_order order, int opaque) {
+                                 rgb8_order_t order, int opaque) {
     for (uint32_t y = 0; y < height; y++) {
         const uint32_t *s = (const uint32_t *)
             ((const uint8_t *)src + y * src_stride);
@@ -214,10 +214,10 @@ static void convert_rgb8_to_argb(const void *src, void *dst,
             uint32_t p = s[x];
             uint32_t o;
             switch (order) {
-            case RGB8_XBGR:  /* [A][B][G][R] -> [A][R][G][B] */
+            case DRMTAP_RGB8_XBGR:  /* [A][B][G][R] -> [A][R][G][B] */
                 o = (p & 0xFF00FF00u) | ((p >> 16) & 0xFFu) | ((p & 0xFFu) << 16);
                 break;
-            case RGB8_BGRX:  /* [B][G][R][A] -> [A][R][G][B] */
+            case DRMTAP_RGB8_BGRX:  /* [B][G][R][A] -> [A][R][G][B] */
                 o = (p >> 24) | ((p >> 8) & 0xFF00u) |
                     ((p << 8) & 0xFF0000u) | (p << 24);
                 break;
@@ -888,28 +888,28 @@ static int drmtap_convert_format_impl(const void *src, void *dst,
      *   XRGB2101010 = 0x30335258  ('XR30')
      *   ARGB2101010 = 0x30335241  ('AR30')
      */
-    #define DRM_FMT_XRGB8888    0x34325258u
-    #define DRM_FMT_ARGB8888    0x34325241u
-    #define DRM_FMT_ABGR8888    0x34324241u
-    #define DRM_FMT_XBGR8888    0x34324258u
-    #define DRM_FMT_BGRA8888    0x34324142u
-    #define DRM_FMT_BGRX8888    0x34325842u
-    #define DRM_FMT_RGBA8888    0x34324152u
-    #define DRM_FMT_RGBX8888    0x34325852u
-    #define DRM_FMT_XRGB2101010 0x30335258u
-    #define DRM_FMT_ARGB2101010 0x30335241u
-    #define DRM_FMT_XBGR2101010 0x30334258u
-    #define DRM_FMT_ABGR2101010 0x30334241u
+    #define DRMTAP_FMT_XRGB8888    0x34325258u
+    #define DRMTAP_FMT_ARGB8888    0x34325241u
+    #define DRMTAP_FMT_ABGR8888    0x34324241u
+    #define DRMTAP_FMT_XBGR8888    0x34324258u
+    #define DRMTAP_FMT_BGRA8888    0x34324142u
+    #define DRMTAP_FMT_BGRX8888    0x34325842u
+    #define DRMTAP_FMT_RGBA8888    0x34324152u
+    #define DRMTAP_FMT_RGBX8888    0x34325852u
+    #define DRMTAP_FMT_XRGB2101010 0x30335258u
+    #define DRMTAP_FMT_ARGB2101010 0x30335241u
+    #define DRMTAP_FMT_XBGR2101010 0x30334258u
+    #define DRMTAP_FMT_ABGR2101010 0x30334241u
 
     /* X/AR30 (RGB) and X/AB30 (BGR) 10-bit → XRGB8888/ARGB8888 */
-    if ((src_format == DRM_FMT_XRGB2101010 ||
-         src_format == DRM_FMT_ARGB2101010 ||
-         src_format == DRM_FMT_XBGR2101010 ||
-         src_format == DRM_FMT_ABGR2101010) &&
-        (dst_format == DRM_FMT_XRGB8888 ||
-         dst_format == DRM_FMT_ARGB8888)) {
-        int bgr = (src_format == DRM_FMT_XBGR2101010 ||
-                   src_format == DRM_FMT_ABGR2101010);
+    if ((src_format == DRMTAP_FMT_XRGB2101010 ||
+         src_format == DRMTAP_FMT_ARGB2101010 ||
+         src_format == DRMTAP_FMT_XBGR2101010 ||
+         src_format == DRMTAP_FMT_ABGR2101010) &&
+        (dst_format == DRMTAP_FMT_XRGB8888 ||
+         dst_format == DRMTAP_FMT_ARGB8888)) {
+        int bgr = (src_format == DRMTAP_FMT_XBGR2101010 ||
+                   src_format == DRMTAP_FMT_ABGR2101010);
         convert_ar30_to_xrgb8888(src, dst, width, height,
                                  src_stride, dst_stride, bgr);
         return 0;
@@ -917,20 +917,20 @@ static int drmtap_convert_format_impl(const void *src, void *dst,
 
     /* The other 8-bit RGB orders → XRGB8888/ARGB8888. KWin 6 scans out
      * XB24/AB24 on vkms and BX24 on bochs (the default VGA of qemu and Proxmox). */
-    if (dst_format == DRM_FMT_XRGB8888 || dst_format == DRM_FMT_ARGB8888) {
-        enum rgb8_order order;
+    if (dst_format == DRMTAP_FMT_XRGB8888 || dst_format == DRMTAP_FMT_ARGB8888) {
+        rgb8_order_t order;
         int has_alpha;
         switch (src_format) {
-        case DRM_FMT_ABGR8888:    order = RGB8_XBGR; has_alpha = 1; break;
-        case DRM_FMT_XBGR8888:    order = RGB8_XBGR; has_alpha = 0; break;
-        case DRM_FMT_BGRA8888:    order = RGB8_BGRX; has_alpha = 1; break;
-        case DRM_FMT_BGRX8888:    order = RGB8_BGRX; has_alpha = 0; break;
-        case DRM_FMT_RGBA8888:    order = RGB8_RGBX; has_alpha = 1; break;
-        case DRM_FMT_RGBX8888:    order = RGB8_RGBX; has_alpha = 0; break;
+        case DRMTAP_FMT_ABGR8888:    order = DRMTAP_RGB8_XBGR; has_alpha = 1; break;
+        case DRMTAP_FMT_XBGR8888:    order = DRMTAP_RGB8_XBGR; has_alpha = 0; break;
+        case DRMTAP_FMT_BGRA8888:    order = DRMTAP_RGB8_BGRX; has_alpha = 1; break;
+        case DRMTAP_FMT_BGRX8888:    order = DRMTAP_RGB8_BGRX; has_alpha = 0; break;
+        case DRMTAP_FMT_RGBA8888:    order = DRMTAP_RGB8_RGBX; has_alpha = 1; break;
+        case DRMTAP_FMT_RGBX8888:    order = DRMTAP_RGB8_RGBX; has_alpha = 0; break;
         default:                  return -ENOTSUP;
         }
         convert_rgb8_to_argb(src, dst, width, height, src_stride, dst_stride,
-                             order, !has_alpha && dst_format == DRM_FMT_ARGB8888);
+                             order, !has_alpha && dst_format == DRMTAP_FMT_ARGB8888);
         return 0;
     }
 

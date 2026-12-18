@@ -270,7 +270,7 @@ From reading all these issues, the library MUST:
 - [x] Support AR30/XR30 (10-bit) and XR48/AR48 (16-bit HDR) — **done (#16).** HDR10 (PQ) scanouts are decoded and tone-mapped to SDR: PQ EOTF, BT.2020 → BT.709, a peak-aware highlight curve and sRGB, for `AR30`/`XR30` and 16-bit `XR48`/`AR48`/`XB48`/`AB48`, in the CPU and EGL paths, gated on the connector `HDR_OUTPUT_METADATA`. Plain SDR 10-bit is reduced directly. Since 0.6.2 HLG is tone-mapped too (BT.2100 OOTF), and `P010` (overlay-video YUV) is decoded and tone-mapped on the GPU (EGL only).
 - [x] Refresh `plane->fb_id` on every frame (never cache) — done (`drm_grab.c` re-reads `drmModeGetPlane()` each frame)
 - [x] Detect `handles[0] == 0` and activate helper automatically — done (`drm_grab.c` falls back to the privileged helper on `handles[0] == 0` / `EACCES`)
-- [x] Handle non-zero offsets in mmap (ARM SoCs): done, the mappings start at `offsets[0]`
+- [ ] Handle non-zero offsets in mmap (ARM SoCs): the direct path applies `offsets[0]` (the mapped grabs, compose and convert); the helper path does not yet, V2 sends pixels from the start of the buffer and the V3 CPU mapping starts at 0
 - [ ] Have fallback when VAAPI reports "not implemented"
 - [x] Try multiple `/dev/dri/cardN` if the first has no active planes — done (`drmtap.c` scans
       `card0..card15` and keeps the device driving the MOST active CRTCs, falling back to any device with
