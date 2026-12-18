@@ -122,7 +122,7 @@ sudo modprobe vkms
 meson test -C build --suite integration
 
 # To aim at a different card without editing meson.build, run the suite's
-# binaries directly - they are `test_enumerate` and `test_capture`. Without
+# binaries directly - they are `test_enumerate`, `test_planecap` and `test_capture`. Without
 # DRM_DEVICE the library auto-detects the card driving the MOST active CRTCs,
 # which can be the wrong one on a multi-GPU system:
 DRM_DEVICE=/dev/dri/card0 ./build/test_capture

@@ -240,8 +240,8 @@ old V2 copy path.
 A virgl scanout is rendered on the **host** GPU; a guest CPU `mmap` of the DMA-BUF comes back black, and
 `VIRTGPU_TRANSFER_FROM_HOST` does **not** bring those pixels back into guest memory either. The working
 answer is the same EGL backend: import the buffer on the guest GPU and `glReadPixels`, which reads the
-host-rendered pixels correctly. This is solved technically; productionizing it is tracked in
-[#15](https://github.com/fxd0h/libdrmtap/issues/15). Plain (non-virgl) virtio is unaffected: there the
+host-rendered pixels correctly. This ships: the helper flags a virgl scanout and the library reads it back on the GPU
+through EGL ([#15](https://github.com/fxd0h/libdrmtap/issues/15), closed). Plain (non-virgl) virtio is unaffected: there the
 host-rendered pixels do land in guest RAM, so the library's direct path pulls them with
 `TRANSFER_FROM_HOST` + a dumb map, while the helper path serves the same scanout zero-copy over V3. It is
 specifically the virgl 3D scanout that `TRANSFER_FROM_HOST` cannot recover.

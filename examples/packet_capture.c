@@ -16,7 +16,11 @@
  * not look inside the packet, and drmtap_grab_packet() never loads libEGL here.
  * The CONVERTER (the child; an unprivileged process in production) receives both
  * and calls drmtap_convert_packet(), which composes
- * the planes into one CRTC-sized XRGB8888 frame on its render node.
+ * the planes into one CRTC-sized XRGB8888 frame on its render node (a single
+ * plane that is the screen comes back as its buffer, XRGB8888 or ARGB8888).
+ * The converter's drmtap_open_render(NULL) auto-selects that render node; on a
+ * multi-GPU host pass the exporting device's node instead (drmtap_render_node()
+ * on the capture context names it). DRM_DEVICE below picks the exporter's card only.
  *
  * Compared with examples/split_capture.c (drmtap_grab_desc + one fd), this also
  * captures a window the compositor put on its own plane (an overlay, or an
@@ -300,7 +304,8 @@ int main(int argc, char **argv) {
     if (abi_old > DRMTAP_ABI_LEVEL || abi_cur < (g_sdr_white ? 3u : 2u)) {
         printf("  SKIP: library ABI levels %u..%u do not serve the %s "
                "(built for level %d)\n", abi_old, abi_cur,
-               abi_cur >= 2 ? "SDR white setting" : "packet API", DRMTAP_ABI_LEVEL);
+               abi_old > DRMTAP_ABI_LEVEL ? "level this example was built for"
+               : abi_cur < 2 ? "packet API" : "SDR white setting", DRMTAP_ABI_LEVEL);
         return 0;
     }
     printf("  library ABI levels %u..%u, built for %d\n", abi_old, abi_cur, DRMTAP_ABI_LEVEL);

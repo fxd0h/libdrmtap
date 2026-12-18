@@ -15,7 +15,8 @@
  *   ./screenshot /dev/dri/card1 > screenshot.ppm
  *
  * Output is PPM P6 (binary RGB), viewable with any image viewer.
- * Handles XRGB8888 and ARGB8888 pixel formats (most common).
+ * Handles XRGB8888 and ARGB8888, which drmtap_grab_mapped() returns for every
+ * 8/10/16-bit and FP16 RGB scanout. Refuses any other format (e.g. RGB565).
  */
 
 #include <stdio.h>
@@ -24,6 +25,10 @@
 #include <string.h>
 
 #include "drmtap.h"
+
+/* DRM fourccs, as in <drm_fourcc.h> (not included here) */
+#define FMT_XRGB8888 0x34325258u  /* 'XR24' */
+#define FMT_ARGB8888 0x34325241u  /* 'AR24' */
 
 int main(int argc, char *argv[]) {
     drmtap_config cfg = {0};
@@ -63,6 +68,16 @@ int main(int argc, char *argv[]) {
 
     if (!frame.data) {
         fprintf(stderr, "No pixel data (mmap failed)\n");
+        drmtap_frame_release(ctx, &frame);
+        drmtap_close(ctx);
+        return 1;
+    }
+
+    /* A format the library does not convert (e.g. a 16 bpp RGB565 scanout)
+     * comes back as-is: the 4-byte loop below would read past each row. */
+    if (frame.format != FMT_XRGB8888 && frame.format != FMT_ARGB8888) {
+        fprintf(stderr, "Unsupported pixel format %.4s (only XRGB8888/ARGB8888)\n",
+                (const char *)&frame.format);
         drmtap_frame_release(ctx, &frame);
         drmtap_close(ctx);
         return 1;

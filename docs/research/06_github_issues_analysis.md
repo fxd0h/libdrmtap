@@ -216,8 +216,8 @@ Impact: Silent process crash (out-of-bounds read in deswizzle)
 
 **Proper fix (shipped):** the V3 helper protocol now passes the DMA-BUF fd via SCM_RIGHTS for
 non-linear modifiers, so the parent uses the EGL/GLES2 GPU detile path (`gpu_egl.c`) instead of
-CPU deswizzle. V3 (zero-copy) is the default; the V2 pixel copy is the fallback when DMA-BUF
-export is not possible.
+CPU deswizzle. V3 (zero-copy) is used for tiled scanouts and for virtio-gpu; a linear scanout on
+other GPUs, or a failed export, takes the V2 pixel copy.
 
 ### 5. Multi-monitor and coordinate mapping
 ```
@@ -270,26 +270,26 @@ From reading all these issues, the library MUST:
 - [x] Support AR30/XR30 (10-bit) and XR48/AR48 (16-bit HDR) — **done (#16).** HDR10 (PQ) scanouts are decoded and tone-mapped to SDR: PQ EOTF, BT.2020 → BT.709, a peak-aware highlight curve and sRGB, for `AR30`/`XR30` and 16-bit `XR48`/`AR48`/`XB48`/`AB48`, in the CPU and EGL paths, gated on the connector `HDR_OUTPUT_METADATA`. Plain SDR 10-bit is reduced directly. Since 0.6.2 HLG is tone-mapped too (BT.2100 OOTF), and `P010` (overlay-video YUV) is decoded and tone-mapped on the GPU (EGL only).
 - [x] Refresh `plane->fb_id` on every frame (never cache) — done (`drm_grab.c` re-reads `drmModeGetPlane()` each frame)
 - [x] Detect `handles[0] == 0` and activate helper automatically — done (`drm_grab.c` falls back to the privileged helper on `handles[0] == 0` / `EACCES`)
-- [ ] Handle non-zero offsets in mmap (ARM SoCs)
+- [x] Handle non-zero offsets in mmap (ARM SoCs): done, the mappings start at `offsets[0]`
 - [ ] Have fallback when VAAPI reports "not implemented"
 - [x] Try multiple `/dev/dri/cardN` if the first has no active planes — done (`drmtap.c` scans
       `card0..card15` and keeps the device driving the MOST active CRTCs, falling back to any device with
       KMS resources; `drmtap_list_devices()` reaches the others)
 - [ ] Read `panel orientation` property from connector
-- [ ] Define minimum kernel (5.6+) and add `#ifndef` guards
+- [x] Define minimum kernel: done, Linux 5.7 for GETFB2 (README Requirements)
 - [x] Use MIT/BSD license (not GPL) — done (libdrmtap is MIT)
 - [ ] Handle reconnection when framebuffers are destroyed and recreated
 - [x] Implement Prime pipeline (not GEM_FLINK) for vkms compatibility — done (`drmPrimeHandleToFD`; vkms is used for CI-friendly synthetic scanout)
 - [ ] Document that NixOS/Flatpak need special configuration for the helper
-- [ ] Do NOT implement damage tracking — FB_DAMAGE_CLIPS is for writers (compositors), not readers. Integrators (RustDesk, VNC) do their own frame diff
-- [ ] Support continuous capture as a simple polling loop — no callbacks, no epoll required
+- [x] Do NOT implement damage tracking — FB_DAMAGE_CLIPS is for writers (compositors), not readers. Integrators (RustDesk, VNC) do their own frame diff. Done: there is no damage API, `drmtap_diff_frames()` is a CPU utility
+- [x] Support continuous capture as a simple polling loop — no callbacks, no epoll required. Done
 - [x] Protect `drmtap_ctx` with `pthread_mutex_t` for thread safety (or document one-ctx-per-thread pattern) — done
 - [ ] Verify coexistence: multiple DRM readers (NoMachine, Sunshine, kmsvnc) can capture simultaneously
-- [x] Helper binary path must be configurable (compile-time + runtime) — done (`ctx->helper_path` first, then `/usr/libexec/drmtap-helper` and `/usr/local/libexec/...`). Note: `libdrmtap-sys` instead embeds and statically compiles the helper sources
+- [x] Helper binary path must be configurable (compile-time + runtime) — done (`helper_path` first, then six fixed paths starting with `/usr/lib/rustdesk/drmtap-helper`, see `include/drmtap.h`). Note: `libdrmtap-sys` instead embeds and statically compiles the helper sources
 - [x] Set `FD_CLOEXEC` on received DMA-BUF fds to prevent leaking to child processes — done
 - [x] Handle helper crash recovery — auto-respawn if helper dies mid-capture — done
 - [x] **Never CPU-deswizzle CCS modifiers** — `dumb_mmap` returns compressed data, only EGL can deswizzle. Return `-ENOTSUP` and require DMA-BUF fd + EGL (commit 7c7ce27)
-- [x] **V3 protocol: pass DMA-BUF fd via SCM_RIGHTS** for non-linear modifiers so parent can use EGL GPU deswizzle — shipped and now the default zero-copy capture path; Intel CCS detiles correctly in unprivileged/helper mode, with the V2 pixel copy as the fallback
+- [x] **V3 protocol: pass DMA-BUF fd via SCM_RIGHTS** for non-linear modifiers so parent can use EGL GPU deswizzle — shipped and now the default zero-copy capture path; Intel CCS detiles correctly in unprivileged/helper mode, with the V2 pixel copy for linear non-virtio scanouts and failed exports
 - [x] **Treat the convert descriptor as untrusted IPC input** — `drmtap_convert_dmabuf()` receives geometry and an fd from the other side of a process boundary. A descriptor claiming a frame larger than the fd actually backs made the CPU fallback mmap and read past the buffer, faulting the unprivileged converter with SIGBUS (a DoS). The fix requires a genuine DMA-BUF (a non-dma-buf fd is rejected; an immutable dma-buf cannot be truncated mid-read) and bounds the read against the buffer size from `lseek` (reliable across kernels, unlike `fstat` which reports 0 for a dma-buf before Linux 5.3), failing closed when the size is unknown. Discovered 2026-07-20 by the `fuzz/fuzz_convert.c` libFuzzer harness (a descriptor whose declared frame exceeds the fd size) and fixed in 0.4.12; the harness is committed and guards against a regression
 - [x] **Read the vendor byte against `drm_fourcc.h`, never a literal** — `gpu_nvidia.c` tested `0x10` where `DRM_FORMAT_MOD_VENDOR_NVIDIA` is `0x03`, so the branch was dead and Nvidia modifiers fell through to a linear copy reported as success. A unit test asserted the wrong constant. Fixed in 0.5.3
 - [x] **Close EVERY GEM handle `drmModeGetFB2` mints, not just `handles[0]`** — it creates a fresh handle per plane on every call, and only plane 0 is ever used here. On a scanout whose planes live in separate BOs (CCS is where `num_planes >= 2` comes from) the others leaked one handle per grab. Deduplicate first: planes sharing a BO come back as the SAME handle and a second close would free one still owned. Fixed in 0.5.3

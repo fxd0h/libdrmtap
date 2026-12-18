@@ -246,6 +246,57 @@ static void test_linear_xrgb8888(drmtap_ctx *ctx) {
     close(fd);
 }
 
+/* The CPU path of a mapped frame promises X/ARGB8888. A linear BX24 (bochs under
+ * KWin 6) is reordered to it; a linear RGB565 has no CPU conversion and must be
+ * refused, not handed back as 4 byte pixels. The RGB565 stride is padded to
+ * width*4 so the descriptor passes the stride check and reaches the CPU path. */
+static void test_linear_8bit_order_and_refusal(drmtap_ctx *ctx) {
+    printf("test_linear_8bit_order_and_refusal:\n");
+    enum { W = 8, H = 4 };
+    static uint8_t bx[W * H * 4];
+    for (int i = 0; i < W * H; i++) {      /* BX24 bytes: X, R, G, B */
+        bx[i * 4 + 0] = 0x00; bx[i * 4 + 1] = 0x33;
+        bx[i * 4 + 2] = 0x22; bx[i * 4 + 3] = 0x11;
+    }
+    int fd = make_pixel_dmabuf(bx, sizeof(bx));
+    if (fd < 0) {
+        printf("  SKIP: no udmabuf / dma-buf source\n");
+        return;
+    }
+    drmtap_dmabuf_desc desc;
+    drmtap_frame_info frame;
+    memset(&desc, 0, sizeof(desc));
+    desc.dma_buf_fd = fd;
+    desc.width = W;
+    desc.height = H;
+    desc.format = 0x34325842u; /* BX24 */
+    desc.modifier = 0;
+    desc.num_planes = 1;
+    desc.pitches[0] = W * 4;
+    int ret = drmtap_convert_dmabuf(ctx, &desc, &frame);
+    check(ret == 0, "linear BX24 convert succeeds");
+    if (ret == 0) {
+        const uint8_t *d = frame.data;
+        check(frame.format == FMT_XR24, "BX24 comes back as XRGB8888");
+        check(d && d[0] == 0x11 && d[1] == 0x22 && d[2] == 0x33,
+              "BX24 bytes reordered to B, G, R");
+    }
+    close(fd);
+
+    static uint8_t rg[W * H * 4];      /* RGB565 rows padded to width*4 */
+    memset(rg, 0x5A, sizeof(rg));
+    fd = make_pixel_dmabuf(rg, sizeof(rg));
+    if (fd < 0) {
+        printf("  SKIP: no udmabuf / dma-buf source\n");
+        return;
+    }
+    desc.dma_buf_fd = fd;
+    desc.format = 0x36314752u; /* RG16 (RGB565) */
+    ret = drmtap_convert_dmabuf(ctx, &desc, &frame);
+    check(ret == -ENOTSUP, "linear RGB565 refused on the CPU path");
+    close(fd);
+}
+
 static void test_linear_xr30(drmtap_ctx *ctx) {
     printf("test_linear_xr30:\n");
     enum { W = 16, H = 8 };
@@ -393,6 +444,7 @@ int main(void) {
     test_desc_validation(ctx);
     test_grab_guard(ctx, render_only);
     test_linear_xrgb8888(ctx);
+    test_linear_8bit_order_and_refusal(ctx);
     test_padded_stride_passthrough(ctx);
     test_linear_xr30(ctx);
     test_hdr_pq_xr30(ctx);

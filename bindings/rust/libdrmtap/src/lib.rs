@@ -371,8 +371,11 @@ impl DrmTap {
     ///
     /// The next grab cannot overwrite or free a frame's pixels: a conversion writes into a
     /// buffer the frame owns, and pixels still in the context's memory are copied into one. A
-    /// frame mapped straight from the scanout (a linear framebuffer) is a view of that buffer,
-    /// not a copy. The context keeps the last released frame's buffer for the next grab.
+    /// frame mapped straight from a linear XRGB8888 or ARGB8888 scanout is a view of that
+    /// buffer, not a copy; a linear scanout in any other format is converted into a buffer the
+    /// frame owns. A linear scanout in a format with no CPU conversion (RGB565, a YUV primary)
+    /// makes this call fail with `ENOTSUP`; [`DrmTap::grab`] and [`DrmTap::grab_desc`] still
+    /// hand such a buffer over for a GPU import. The context keeps the last released frame's buffer for the next grab.
     /// `DRMTAP_SKIP_UNCHANGED` has no effect on this call: the skip only applies to the
     /// context buffer of the C API, and every frame here converts into its own.
     pub fn grab_mapped(&mut self) -> Result<Frame> {

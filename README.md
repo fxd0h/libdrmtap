@@ -82,20 +82,21 @@ println!("{}x{} pixels captured", frame.width(), frame.height());
 | Multi-monitor (per-CRTC) | ✅ Implemented |
 | Multi-GPU (enumerate every card + bind convert to the exporting GPU) | ✅ Implemented |
 | Split capture (privileged export + unprivileged convert) | ✅ Implemented |
-| Multi-plane scanout: windows on overlay/underlay planes (0.6.0) | ✅ Verified on i915 with KWin 6.8.2, overlay and underlay; composed on the GPU |
+| Multi-plane scanout: windows on overlay/underlay planes (0.6.0) | ✅ Verified on i915 with KWin 6.8.2, composed on the GPU |
 | Zero-copy DMA-BUF output (V3) | ✅ Implemented |
-| Mapped RGBA output | ✅ Verified |
+| Mapped XRGB8888 output | ✅ Verified |
+| Other 8-bit orders (XBGR8888, BGRX8888, RGBX8888 and their alpha forms) reordered to XRGB8888 (0.6.5) | ✅ Verified on `bochs` (`BX24`) and `vkms` (`AB24`) |
 | Continuous capture (polling loop) | ✅ Verified |
-| Cursor capture (position + pixels) | ✅ Verified on bare metal (amdgpu, i915) and on a para-virtualized driver (needs 0.5.4 there — see Known Limitations). Hotspot provenance (`drmtap_cursor_hotspot_valid()`, 0.5.6) verified in all three of its states: absent on i915, present on virtio-gpu, unavailable through a pre-0.5.6 helper |
-| Exact CRTC refresh as a fraction (`drmtap_crtc_refresh()`, 0.5.9) | ✅ Verified on i915 (`60/1`, `6750000/112463` for 1280x1024 at 60.02 Hz, `131375/4382` for 3840x2160 at 29.98 Hz; `-ENODATA` on a disabled pipe) |
-| Plane rotation (`drmtap_plane_rotation()`, 0.5.8) | ✅ Verified on i915 (mutter rotates 180 in hardware: `rotate-180`), on amdgpu with KWin (software rotation: `rotate-0`, scanout upside down) and on appletbdrm (no property: `-ENOTSUP`) |
+| Cursor capture (position + pixels) | ✅ Verified on amdgpu, i915 and virtio-gpu. The hotspot is only known on para-virtualized drivers, see Known Limitations |
+| Exact CRTC refresh as a fraction (`drmtap_crtc_refresh()`, 0.5.9) | ✅ Verified on i915 (`6750000/112463` for 1280x1024 at 60.02 Hz) |
+| Plane rotation (`drmtap_plane_rotation()`, 0.5.8) | ✅ Verified on i915, amdgpu and appletbdrm (`-ENOTSUP` there, it has no rotation property) |
 | Privileged helper (setcap, no root) | ✅ Verified |
 | Security hardening (cap drop + seccomp) | ✅ Implemented |
 | EGL/GLES2 GPU-universal detiling | ✅ Implemented (primary, all GPUs) |
-| Intel (i915/xe) X/Y-tiled deswizzle | ✅ CPU fallback. A bit-6 swizzled scanout (i915 up to gen7) is read through the GTT (0.6.2) on two paths, see Known Limitations; not measured on such a machine |
-| AMD (amdgpu) deswizzle | ⛔ EGL only — no CPU decoder, fails closed |
-| Nvidia (nvidia-drm) blocklinear deswizzle | ⛔ EGL only — there is no CPU decoder; the CPU path returns `-ENOTSUP` (0.5.3) |
-| HDR10 and HLG → SDR tone-map (AR30/XR30/AB30/XB30, XR48/AR48/XB48/AB48, P010 on the GPU) | ✅ Implemented. HLG and P010 since 0.6.2, checked with synthetic buffers. The CRTC `GAMMA_LUT` a compositor such as KWin 6 programs in HDR is applied before the PQ decode (0.6.2), verified on i915 with an `AB30` + PQ scanout. Windows on their own planes are blended before the tone-map, like the display does (0.6.2). SDR white is 203 nits unless the caller passes the compositor value with `drmtap_set_sdr_white()` (0.6.2) |
+| Intel (i915/xe) X/Y-tiled deswizzle | ✅ CPU fallback. Bit-6 swizzle on old Intel is covered on some paths only, see Known Limitations |
+| AMD (amdgpu) deswizzle | ⛔ EGL only, no CPU decoder, fails closed |
+| Nvidia (nvidia-drm) blocklinear deswizzle | ⛔ EGL only, the CPU path returns `-ENOTSUP` |
+| HDR10 and HLG → SDR tone-map (AR30/XR30/AB30/XB30, XR48/AR48/XB48/AB48, P010 on the GPU) | ✅ Implemented, see [HDR and pixel formats](#hdr-and-pixel-formats) |
 | Frame differencing (dirty rects) | ✅ Implemented |
 | Thread-safe (one `drmtap_ctx` per thread) | ✅ By design |
 | Coexists with NoMachine/Sunshine | ✅ By design |
@@ -128,7 +129,7 @@ println!("{}x{} pixels captured", frame.width(), frame.height());
 > RustDesk 1.5.5 with only the library swapped captures the greeter and the session on
 > both. Meteor Lake: RustDesk captures as with 0.6.4, libEGL 0 in its root service.
 >
-> **Confirmed by outside testers, on their hardware and not ours:**
+> **Confirmed by outside testers, on their hardware and not mine:**
 > - **AMD RX Vega 64** (gfx9), X11, modifier `0x200000004801a01`, unprivileged via
 >   the helper — GK-Gaming, 2026-07-29
 >   ([#26](https://github.com/fxd0h/libdrmtap/issues/26),
@@ -141,16 +142,6 @@ println!("{}x{} pixels captured", frame.width(), frame.height());
 >   session, the lock screen and GDM after a reboot, dma-buf packet path. Then
 >   RustDesk master with 0.6.4: dma-buf packet path, libEGL 0 in the root service.
 >   KawaDavid, 2026-12-16 and 2026-12-18 ([#88](https://github.com/fxd0h/libdrmtap/issues/88)).
->
-> Whichever GPU you have, most of this depends on the EGL detile backend. The
-> CPU path on its own still handles linear scanouts and the plain tilings (Intel
-> X/Y/Yf-tiled), but a **compressed** scanout, or any tiled
-> layout it has no deswizzler for, **fails closed** — it returns an error rather
-> than passing the raw bytes off as linear pixels. Current Intel and AMD desktops
-> scan out exactly those. The `egl` Meson feature defaults to `auto`, which
-> silently builds the CPU-only stub when the headers are missing, so configure
-> with `-Degl=enabled` to fail at configure time instead — that is what
-> [#45](https://github.com/fxd0h/libdrmtap/issues/45) turned out to be.
 >
 > **Multi-GPU render-node selection is verified on the Jetson Orin's two DRM
 > devices** (`tegra`/renderD128 with no connectors + `nvidia-drm`/renderD129
@@ -172,50 +163,56 @@ println!("{}x{} pixels captured", frame.width(), frame.height());
 >   width the CRTC scans out, not the framebuffer's, so a consumer that enumerated
 >   the mode is not handed an image wider than the display it asked for. Worth
 >   knowing if you compare a frame's geometry against a display list.
+>
 > If you test on real hardware, please [report results](https://github.com/fxd0h/libdrmtap/issues).
->
-> ℹ️ **virgl note**: Plain `virtio-gpu` is captured with a direct linear map. A
-> host-rendered **virgl** (3D) scanout cannot be read by the guest CPU (it comes
-> out black, and `TRANSFER_FROM_HOST` does not bring it back); it is captured via
-> GPU-side EGL readback on the guest. Solved technically; production integration is
-> in progress ([#15](https://github.com/fxd0h/libdrmtap/issues/15)).
->
-> **HDR10 capture is tone-mapped to SDR.** When the connector advertises an HDR
-> scanout (`HDR_OUTPUT_METADATA`, PQ), libdrmtap applies the real transfer —
-> PQ (SMPTE ST 2084) decode, BT.2020 → BT.709 gamut, a highlight-preserving
-> tone-map, sRGB — and returns correct 8-bit SDR, instead of the washed-out
-> top-8-of-10-bits result. This matches what consumers like RustDesk expect
-> (their pipeline is 8-bit SDR; on other platforms the OS/compositor tone-maps
-> before they see it — on DRM we do it). Covers `AR30`/`XR30`/`AB30`/`XB30`
-> (10-bit) and `XR48`/`AR48`/`XB48`/`AB48` (16-bit), in both the CPU and the EGL
-> (tiled) paths. Since 0.6.2 an HLG scanout is tone-mapped too (BT.2100 inverse
-> OETF and OOTF for the peak the metadata gives, then the same roll-off), and a
-> `P010` plane (10-bit YUV, used for overlay video) is decoded on the GPU and
-> tone-mapped like an RGB one. Both are checked with synthetic buffers: no
-> compositor here puts an HLG screen or an HDR video plane up. YUV planes need
-> the EGL backend; the CPU path does not decode them.
->
-> Some compositors do not put PQ pixels in the plane. KWin 6 in HDR renders
-> gamma 2.2 into an `AB30` plane and programs the PQ curve into the CRTC
-> `GAMMA_LUT`. Since 0.6.2 libdrmtap reads that LUT and applies it before the PQ
-> decode, on the CPU and the EGL paths, so such a screen is no longer
-> oversaturated. The LUT is skipped (said once in the debug log) when the CRTC
-> also has a `DEGAMMA_LUT` or a `CTM` set, and an identity LUT changes nothing.
-> Across processes only the packet API carries the LUT: `drmtap_dmabuf_desc` has
-> no room for it, so `drmtap_grab_desc()` + `drmtap_convert_dmabuf()` convert such a
-> screen without it.
->
-> By default HDR -> SDR tone-mapping (PQ and HLG) normalizes SDR diffuse white to 203 nits
-> (BT.2408). Compositors such as KWin 6 scale SDR desktop content in HDR according
-> to the user's brightness slider (exposed as `reference_lum` in Wayland
-> `wp_image_description_info_v1.luminances` via `wp_color_management_output_v1`);
-> consumers that know the output's live SDR white can pass it via
-> `drmtap_set_sdr_white(ctx, nits)` (0 resets to 203 nits; in split capture, call
-> it on the converter context).
->
-> **FP16 half-float scanouts** (`XRGB16161616F` and its BGR/alpha siblings) are
-> reduced to 8-bit sRGB when the scanout is linear — linear-light decode through
-> the sRGB OETF, not HDR tone-mapped (values above 1.0 clip to white).
+
+## HDR and pixel formats
+
+`drmtap_grab_mapped()` returns 8-bit pixels. Since 0.6.5 a linear scanout in
+another 8-bit order (XBGR8888, BGRX8888, RGBX8888 and their alpha forms) is
+reordered to XRGB8888.
+
+**HDR10 capture is tone-mapped to SDR.** When the connector advertises an HDR
+scanout (`HDR_OUTPUT_METADATA`, PQ), libdrmtap applies the real transfer (a PQ
+decode per SMPTE ST 2084, BT.2020 → BT.709 gamut, a highlight-preserving
+tone-map, sRGB) and returns correct 8-bit SDR, instead of the washed-out
+top-8-of-10-bits result. This matches what consumers like RustDesk expect:
+their pipeline is 8-bit SDR, and on other platforms the OS or compositor
+tone-maps before they see it. On DRM libdrmtap does it. Covers
+`AR30`/`XR30`/`AB30`/`XB30` (10-bit) and `XR48`/`AR48`/`XB48`/`AB48` (16-bit),
+in both the CPU and the EGL (tiled) paths. Since 0.6.2 an HLG scanout is
+tone-mapped too (BT.2100 inverse OETF and OOTF for the peak the metadata gives,
+then the same roll-off), and a `P010` plane (10-bit YUV, used for overlay
+video) is decoded on the GPU and tone-mapped like an RGB one. Both are checked
+with synthetic buffers: no compositor here puts an HLG screen or an HDR video
+plane up. YUV planes need the EGL backend; the CPU path does not decode them.
+
+Some compositors do not put PQ pixels in the plane. KWin 6 in HDR renders
+gamma 2.2 into an `AB30` plane and programs the PQ curve into the CRTC
+`GAMMA_LUT`. Since 0.6.2 libdrmtap reads that LUT and applies it before the PQ
+decode, on the CPU and the EGL paths, so such a screen is no longer
+oversaturated. The LUT is skipped (said once in the debug log) when the CRTC
+also has a `DEGAMMA_LUT` or a `CTM` set, and an identity LUT changes nothing.
+Across processes only the packet API carries the LUT: `drmtap_dmabuf_desc` has
+no room for it, so `drmtap_grab_desc()` + `drmtap_convert_dmabuf()` convert such a
+screen without it.
+
+By default HDR -> SDR tone-mapping (PQ and HLG) normalizes SDR diffuse white to
+203 nits (BT.2408). Compositors such as KWin 6 scale SDR desktop content in HDR
+according to the user brightness slider (exposed as `reference_lum` in Wayland
+`wp_image_description_info_v1.luminances` via `wp_color_management_output_v1`).
+Consumers that know the live SDR white of the output can pass it with
+`drmtap_set_sdr_white(ctx, nits)` (0 resets to 203 nits; in split capture, call
+it on the converter context).
+
+**FP16 half-float scanouts** (`XRGB16161616F` and its BGR/alpha siblings) are
+reduced to 8-bit sRGB when the scanout is linear: linear-light decode through
+the sRGB OETF, not HDR tone-mapped (values above 1.0 clip to white).
+
+**virgl.** Plain `virtio-gpu` is captured with a direct linear map. A
+host-rendered **virgl** (3D) scanout cannot be read by the guest CPU (it comes
+out black, and `TRANSFER_FROM_HOST` does not bring it back), so it is read back
+on the guest GPU through EGL ([#15](https://github.com/fxd0h/libdrmtap/issues/15)).
 
 ## Quick Start
 
@@ -227,6 +224,19 @@ and mainline added it in **Linux 5.7**. Ubuntu 20.04 (5.4) has it backported;
 `GETFB`, so a kernel without `GETFB2` captures nothing.
 
 ### Build
+
+Most of the hardware above depends on the EGL detile backend. The CPU path on its own still
+handles linear scanouts and the plain tilings (Intel X/Y/Yf-tiled), but a
+**compressed** scanout, or any tiled layout it has no deswizzler for, **fails
+closed**: it returns an error rather than passing the raw bytes off as linear
+pixels. Current Intel and AMD desktops scan out exactly those.
+
+Both Meson features, `egl` and `helper`, default to `auto`, and on `auto` a
+missing dependency is a message in the configure log rather than an error.
+Without EGL you get a stub that fails on the first real scanout (that is what
+[#45](https://github.com/fxd0h/libdrmtap/issues/45) turned out to be); without
+the helper you get no binary for unprivileged capture. Pass both as `=enabled`
+so a missing dependency stops the build.
 
 ```bash
 # Dependencies: meson, gcc, libdrm-dev
@@ -240,11 +250,7 @@ sudo apt install libegl-dev libgles2-mesa-dev
 # then fails on a binary that was never built.
 sudo apt install libseccomp-dev libcap-dev
 
-# Build. Neither option is optional in practice, and both are passed as
-# `=enabled` for the same reason: on `auto` a missing dependency is a message in
-# the configure log rather than an error. Without -Degl you get a stub that
-# fails on the first real scanout; without -Dhelper you get no binary for
-# unprivileged capture. Pass them and a missing dependency stops the build.
+# Build (both features as =enabled, see above)
 git clone https://github.com/fxd0h/libdrmtap.git
 cd libdrmtap
 meson setup build -Degl=enabled -Dhelper=enabled
@@ -304,7 +310,7 @@ sudo ./build/screenshot > screenshot.ppm
 ```
 
 ### Examples
-All of them are built with the library (`build/<name>`):
+All of them are built with the library (`build/<name>`), vnc_server only when libvncserver is found:
 
 | Example | What it shows |
 |---|---|
@@ -312,23 +318,7 @@ All of them are built with the library (`build/<name>`):
 | [`stream.c`](examples/stream.c) | Continuous capture at a target frame rate. |
 | [`split_capture.c`](examples/split_capture.c) | The privilege split with one buffer: `drmtap_grab_desc()` in a privileged process, the DMA-BUF fd over a unix socket, `drmtap_convert_dmabuf()` in an unprivileged one. |
 | [`packet_capture.c`](examples/packet_capture.c) | The same split for a screen of several planes (0.6.0): `drmtap_grab_packet()` / `drmtap_convert_packet()`, the consumer only forwards bytes and fds. Starts with the `drmtap_abi()` check. |
-| [`vnc_server.c`](examples/vnc_server.c) | A VNC server with mouse and keyboard (needs libvncserver). |
-
-### VNC server demo (full remote desktop)
-
-The included VNC server example captures the screen and serves it over VNC
-with mouse and keyboard input:
-
-```bash
-# Build with libvncserver (optional dependency)
-meson setup build -Degl=enabled && meson compile -C build
-
-# Run (needs root for uinput access)
-sudo ./build/vnc_server
-
-# Connect from any VNC client:
-#   vnc://YOUR_IP:5900  (password: drmtap)
-```
+| [`vnc_server.c`](examples/vnc_server.c) | A VNC server with mouse and keyboard. Install libvncserver-dev before `meson setup`, run it with `sudo` (uinput), connect to `vnc://YOUR_IP:5900` with password `drmtap`. |
 
 ### RustDesk integration
 
@@ -345,7 +335,6 @@ existing PipeWire path instead of breaking the build.
 A self-contained example of the crate-based backend, which does link
 `libdrmtap-sys` statically, lives in
 [`contrib/integrations/rustdesk/`](contrib/integrations/rustdesk/README.md).
-**Tested and verified** on Ubuntu 24.04 with `cargo build` (zero errors).
 
 ### ABI level
 The release version and the ABI are counted separately. `drmtap_abi(&current, &oldest)`
@@ -449,39 +438,12 @@ Every existing project is either a complete application, a plugin, or PipeWire-b
 | ReFrame | ❌ VNC server | ✅ | ✅ Split process | ✅ | ✅ |
 | **libdrmtap** | **✅ C library** | **✅** | **✅ Hardened** | **✅** | **✅** |
 
-> **libdrmtap is the only project that is simultaneously**: an embeddable C library, uses DRM/KMS direct capture, includes a hardened privilege helper, supports multiple GPUs, and handles multiple monitors — all under the MIT license.
-
 ## Architecture
 
-```
-┌─────────────────────────────────────────────────┐
-│              YOUR APPLICATION                   │
-│      (RustDesk, Sunshine, VNC, custom)          │
-├─────────────────────────────────────────────────┤
-│              libdrmtap.h                        │
-│          Public API — 34 functions              │
-├─────────────────────────────────────────────────┤
-│                                                 │
-│  ┌────────────┐  ┌─────────┐  ┌──────────────┐  │
-│  │ enumerate  │  │  grab   │  │ pixel_convert│  │
-│  │ Planes     │  │ GetFB2  │  │ Deswizzle    │  │
-│  │ CRTCs      │  │ Prime   │  │ Format cvt   │  │
-│  │ Connectors │  │ Layers  │  │ Compose (EGL)│  │
-│  │            │  │ Packet  │  │ Diff frames  │  │
-│  └────────────┘  └─────────┘  └──────────────┘  │
-│                                                 │
-│  ┌────────────┐  ┌────────────────────────────┐ │
-│  │ gpu_backend│  │ privilege_helper           │ │
-│  │ EGL: all   │  │ Auto-spawn drmtap-helper   │ │
-│  │ (primary)  │  │ DMA-BUF fd via SCM_RIGHTS  │ │
-│  │ CPU detile │  │ V3 zero-copy / V2 copy     │ │
-│  │ (fallback) │  │ cap_drop + seccomp         │ │
-│  │ VM: linear │  │ Transparent to user        │ │
-│  └────────────┘  └────────────────────────────┘ │
-├─────────────────────────────────────────────────┤
-│           libdrm / kernel DRM/KMS               │
-└─────────────────────────────────────────────────┘
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/architecture-dark.svg">
+  <img src="docs/architecture-light.svg" alt="libdrmtap architecture: the application calls drmtap.h; the library enumerates, grabs and converts; EGL is loaded only when a call needs it; the privilege helper passes dma-buf fds; split capture exports in a privileged process and converts in an unprivileged one" width="900">
+</picture>
 
 ### Which calls load the GPU stack
 
@@ -508,9 +470,9 @@ libdrmtap uses a **dual-path** approach for GPU-tiled framebuffers:
 
 ## Scope — What libdrmtap Does (and Doesn't)
 
-| ✅ We do | ❌ We don't |
+| ✅ libdrmtap does | ❌ It does not |
 |---|---|
-| Capture framebuffer pixels (RGBA / DMA-BUF) | Encode or compress frames |
+| Capture framebuffer pixels (XRGB8888 / DMA-BUF) | Encode or compress frames |
 | Handle GPU tiling → linear conversion | Transport frames over network |
 | Manage permissions transparently | Inject keyboard/mouse input |
 | Support Intel, AMD, Nvidia, VMs | Replace Wayland's screen sharing protocols |
@@ -518,7 +480,7 @@ libdrmtap uses a **dual-path** approach for GPU-tiled framebuffers:
 | Enumerate displays and monitors across multiple GPUs | |
 | Detect changed regions (dirty rects) | |
 
-**Wayland positioning**: For interactive desktop sharing where user consent matters, use Wayland protocols (`ext-image-capture-source-v1`, PipeWire). For unattended system-level capture (servers, kiosks, CI, remote management, **login screens**), use libdrmtap. We complement Wayland — we don't compete with it.
+**Wayland positioning**: For interactive desktop sharing where user consent matters, use Wayland protocols (`ext-image-capture-source-v1`, PipeWire). For unattended system-level capture (servers, kiosks, CI, remote management, **login screens**), use libdrmtap.
 
 ## Known Limitations
 
@@ -536,8 +498,9 @@ libdrmtap uses a **dual-path** approach for GPU-tiled framebuffers:
   - `drmtap_grab_desc()` describes one buffer. When the primary plane covers the screen it returns it as before, without the window on the overlay. On an underlay it returns `-EAGAIN` (no frame, keep the last one) for 2 seconds, then the topmost plane that covers the screen (the desktop, with the window showing as its transparent hole) until the underlay ends. With KWin 6.8.2 the underlay lasted 1.1 to 1.4 s while a window opened. One lit plane stretched to the screen, or smaller than it, is that buffer at its own size here (a 40x40 plane gives a 40x40 descriptor): one buffer cannot scale or place. `drmtap_grab()` does the same for such a plane (its contract is an fd).
   - One lit plane that is not the screen as it is (stretched to it, or smaller than it) is composed to the screen size like several planes since 0.6.1, by `drmtap_grab_mapped()`, `drmtap_grab_mapped_fast()` and `drmtap_convert_packet()`. Before, the frame was the size of the buffer. When it cannot be composed, those calls return its buffer at its own size, as before, said once in the debug log; only a caller buffer too small for the screen-sized frame fails, with `-ENOSPC`. This plane does not have to cover the screen.
   - A composed frame is in screen orientation (`drmtap_plane_rotation()` answers `ROTATE_0` for it), and its `fb_id` is the primary plane's, not a content key.
-  - Composing needs the EGL backend. Without it (`-Degl=disabled`, no libEGL, or a setuid or file-capability process) the CPU composes only linear 8-bit RGB planes with no rotation.
-  - When a frame of several planes cannot be composed (no EGL and a plane the CPU cannot read, an import the driver refuses, more than four lit planes, a `drmtap-helper` older than 0.6.0) it is captured from **one plane**, said once in the debug log: the primary plane when it covers the screen (windows on other planes are missing), or, when the primary is a window under the desktop (an underlay), the topmost plane that covers the screen (the desktop, the window shows as its transparent hole). If no plane covers the screen there is no frame: the call returns its error with a message. What each call then returns: `drmtap_grab()`, `drmtap_grab_mapped()` and `drmtap_grab_mapped_fast()` that plane's buffer at its own size; `drmtap_grab_packet()` with more than four lit planes a one-layer packet of it; `drmtap_convert_packet()` that layer at its buffer size, unrotated, with its rotation answered by `drmtap_plane_rotation()` on the converting context. Through the helper the covering plane of an underlay needs `CMD_GRAB_LAYERS`, so with a helper older than 0.6.0, or more than four lit planes, those calls return `-EAGAIN` for as long as the underlay lasts.
+  - Composing needs the EGL backend. Without it (`-Degl=disabled`, no libEGL, or a setuid or file-capability process) the CPU composes only linear planes in XRGB8888, ARGB8888, XBGR8888 or ABGR8888, with no rotation.
+  - When a frame of several planes cannot be composed (no EGL and a plane the CPU cannot read, an import the driver refuses, more than four lit planes, a `drmtap-helper` older than 0.6.0) it is captured from **one plane**, said once in the debug log: the primary plane when it covers the screen (windows on other planes are missing), or, when the primary is a window under the desktop (an underlay), the topmost plane that covers the screen (the desktop, the window shows as its transparent hole). If no plane covers the screen there is no frame: the call returns its error with a message.
+  - What each call returns in that fallback: `drmtap_grab()`, `drmtap_grab_mapped()` and `drmtap_grab_mapped_fast()` the buffer of that plane at its own size; `drmtap_grab_packet()` with more than four lit planes a one-layer packet of it; `drmtap_convert_packet()` that layer at its buffer size, unrotated, with its rotation answered by `drmtap_plane_rotation()` on the converting context. Through the helper the covering plane of an underlay needs `CMD_GRAB_LAYERS`, so with a helper older than 0.6.0, or more than four lit planes, those calls return `-EAGAIN` for as long as the underlay lasts.
   - Up to four planes per frame. HDR (PQ or HLG) comes from the connector and applies to every plane, there is no per-plane colour pipeline here. When the GL driver supports a renderable FP16 or RGB10_A2 target, HDR planes are blended in their framebuffer encoding first and the CRTC `GAMMA_LUT` + PQ decode + tone-map run once on the blended result. On drivers without a renderable high-bit-depth FBO it falls back to applying the LUT and tone-map per layer before blending, so partly transparent windows over an HDR desktop still come out somewhat off there ([#78](https://github.com/fxd0h/libdrmtap/issues/78)); opaque planes are not affected. Plane rotation and YUV planes follow the kernel definitions and are tested on the GPU with synthetic buffers, but no compositor here put one on screen (KWin used `rotate-0` RGB planes, and decoded NV12/P010 video stayed composited).
   - A split capture of several planes needs 0.6.0 on both ends: a 0.5 converter cannot read a packet (use `drmtap_grab_desc()` there). An HDR packet that carries a CRTC `GAMMA_LUT` needs 0.6.2 on both ends: a 0.6.0 or 0.6.1 converter rejects it with `-EINVAL`. SDR packets are unchanged. The rotation of a converted frame is the converting context's answer, after each convert.
   - Multi-plane capture was measured on Intel (i915) with KWin 6.8.2 only; amdgpu, nvidia, mutter and wlroots overlay use are not measured.
@@ -547,27 +510,25 @@ libdrmtap uses a **dual-path** approach for GPU-tiled framebuffers:
 
 ## Why This Exists
 
-This project was born from a real frustration: trying to get remote desktop working on Ubuntu Wayland. After RustDesk broke packages, Sunshine failed on KMS, and every solution required "just switch to X11" — we decided to solve it at the root.
+This project was born from a real frustration: trying to get remote desktop working on Ubuntu Wayland. After RustDesk broke packages, Sunshine failed on KMS, and every solution required "just switch to X11", I decided to solve it at the root.
 
-We researched every existing project on GitHub, analyzed 25+ real-world issues, studied the source code of kmsvnc, gpu-screen-recorder, FFmpeg kmsgrab, ReFrame, and kms-screenshot. All findings are documented in [`docs/research/`](docs/research/).
+I researched every existing project on GitHub, analyzed 25+ real-world issues, studied the source code of kmsvnc, gpu-screen-recorder, FFmpeg kmsgrab, ReFrame, and kms-screenshot. All findings are documented in [`docs/research/`](docs/research/).
 
 > **Read the full research:** 9 documents covering the landscape, Wayland capture problems, DRM/KMS internals, permissions, GPU differences, API design, GitHub issues analysis, potential adopters, and the ReFrame EGL analysis.
 
 ## 🤖 Built with AI Agents
 
-This project is proudly developed with the assistance of AI coding agents. We don't hide it — we celebrate it.
+This project is developed with AI coding agents, and I say so openly.
 
-The entire research phase — analyzing codebases, reading GitHub issues, studying kernel APIs, designing the architecture — was conducted as a collaboration between a human developer and AI agents. This includes:
+The research phase (analyzing codebases, reading GitHub issues, studying kernel APIs, designing the architecture) was done by me working with these agents:
 
-- **[Antigravity](https://blog.google/technology/google-deepmind/)** by Google DeepMind — agentic AI coding assistant
-- **[Gemini](https://deepmind.google/technologies/gemini/)** by Google DeepMind — powering research and analysis
-- **[Claude](https://www.anthropic.com/claude)** by Anthropic — powering code generation and reasoning
+- **[Antigravity](https://blog.google/technology/google-deepmind/)** by Google DeepMind, an agentic coding assistant
+- **[Gemini](https://deepmind.google/technologies/gemini/)** by Google DeepMind, for research and analysis
+- **[Claude](https://www.anthropic.com/claude)** by Anthropic, for code generation and reasoning
 
-We believe AI agents are a force multiplier for open source. A single developer with AI assistance can produce research and code that would traditionally require a team. This project is proof of that thesis.
+Agent-written code goes through the same checks as any other contribution: every PR is reviewed by [CodeRabbit](https://coderabbit.ai), scanned by CodeQL and `cppcheck`, and run under ASan/UBSan in CI. The privileged helper went through a serious security audit during the RustDesk upstreaming, and its hardening was praised there.
 
-Agent-written code is held to the **same bar as any other contribution**: every PR is reviewed by [CodeRabbit](https://coderabbit.ai), scanned by CodeQL and `cppcheck`, and validated under ASan/UBSan in CI — and the privileged helper survived a serious security audit during RustDesk upstreaming. The hardening was *praised*, not waved through. AI speeds up the work; it does not lower the standard.
-
-**See [`docs/AI_DEVELOPMENT.md`](docs/AI_DEVELOPMENT.md) for our full AI development philosophy, and [`AGENTS.md`](AGENTS.md) for the working agreement we hand to coding agents.**
+See [`docs/AI_DEVELOPMENT.md`](docs/AI_DEVELOPMENT.md) for how I use AI in development, and [`AGENTS.md`](AGENTS.md) for the working agreement I give coding agents.
 
 ## Documentation
 
@@ -585,15 +546,13 @@ Agent-written code is held to the **same bar as any other contribution**: every 
 
 ## Contributing
 
-We welcome contributions of all kinds! Whether you're fixing a bug, adding GPU support, improving docs, or just reporting an issue — you're helping solve a real problem for the Linux desktop community.
+Bug fixes, GPU support, docs and plain issue reports are all welcome. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for guidelines.
 
-**See [`CONTRIBUTING.md`](CONTRIBUTING.md) for guidelines.**
-
-Areas where we especially need help:
-- 🐧 **Testing on real hardware** (Intel, AMD, Nvidia, Raspberry Pi) — validating EGL detiling and CPU fallback paths
-- 🔧 **Login screen capture testing** — GDM/SDDM/LightDM on various distros
-- 📖 **Documentation and examples** — tutorials, man pages
-- 🌐 **Integration patches** — RustDesk, Sunshine, and other remote desktop projects
+Where I need help most:
+- **Testing on real hardware** (Intel, AMD, Nvidia, Raspberry Pi), to validate the EGL detiling and CPU fallback paths
+- **Login screen capture testing**: GDM/SDDM/LightDM on various distros
+- **Documentation and examples**: tutorials, man pages
+- **Integration patches** for RustDesk, Sunshine and other remote desktop projects
 
 ## Star history
 
@@ -601,40 +560,40 @@ Areas where we especially need help:
 
 ## Acknowledgements
 
-Thanks to everyone who reported a bug, tested on their own hardware or sent code. Most of what works on GPUs we do not own works because of them.
+Thanks to everyone who reported a bug, tested on their own hardware or sent code. Most of what works on GPUs I do not own works because of them.
 
 **Pull requests**
-- <img src="https://github.com/vlw.png?size=40" width="20" height="20" alt=""> [vlw](https://github.com/vlw): CRTC `GAMMA_LUT` before the PQ decode, the fix for KWin 6 HDR ([#77](https://github.com/fxd0h/libdrmtap/pull/77)), HDR planes blended before the tone-map ([#83](https://github.com/fxd0h/libdrmtap/pull/83)) and `drmtap_set_sdr_white()` ([#82](https://github.com/fxd0h/libdrmtap/pull/82))
-- <img src="https://github.com/jensvonbulow.png?size=40" width="20" height="20" alt=""> [jensvonbulow](https://github.com/jensvonbulow): a cheaper GPU cursor readback ([#72](https://github.com/fxd0h/libdrmtap/pull/72))
+- <img src="https://github.com/vlw.png?size=64" width="32" height="32" alt=""> [vlw](https://github.com/vlw): CRTC `GAMMA_LUT` before the PQ decode, the fix for KWin 6 HDR ([#77](https://github.com/fxd0h/libdrmtap/pull/77)), HDR planes blended before the tone-map ([#83](https://github.com/fxd0h/libdrmtap/pull/83)) and `drmtap_set_sdr_white()` ([#82](https://github.com/fxd0h/libdrmtap/pull/82))
+- <img src="https://github.com/jensvonbulow.png?size=64" width="32" height="32" alt=""> [jensvonbulow](https://github.com/jensvonbulow): a cheaper GPU cursor readback ([#72](https://github.com/fxd0h/libdrmtap/pull/72))
 
 **Reports, testing and reviews**
-- <img src="https://github.com/GK-Gaming.png?size=40" width="20" height="20" alt=""> [GK-Gaming](https://github.com/GK-Gaming): testing on an AMD RX Vega 64, and the bugs it found ([#26](https://github.com/fxd0h/libdrmtap/issues/26), [#36](https://github.com/fxd0h/libdrmtap/issues/36))
-- <img src="https://github.com/huzhifeng.png?size=40" width="20" height="20" alt=""> [huzhifeng](https://github.com/huzhifeng): Intel Raptor Lake with a hybrid NVIDIA GPU, which showed that `-Degl` has to be `enabled` ([#45](https://github.com/fxd0h/libdrmtap/issues/45))
-- <img src="https://github.com/bjaraujo.png?size=40" width="20" height="20" alt=""> [bjaraujo](https://github.com/bjaraujo): the point about the helper's blast radius ([#52](https://github.com/fxd0h/libdrmtap/issues/52)), which became the build without a helper ([#53](https://github.com/fxd0h/libdrmtap/issues/53))
-- <img src="https://github.com/anonymix007.png?size=40" width="20" height="20" alt=""> [anonymix007](https://github.com/anonymix007): asked for the safe Rust wrapper of `drmtap_grab_desc` and for higher level types in the Rust API ([#60](https://github.com/fxd0h/libdrmtap/issues/60), [#61](https://github.com/fxd0h/libdrmtap/issues/61))
-- <img src="https://github.com/qwertyman100.png?size=40" width="20" height="20" alt=""> [qwertyman100](https://github.com/qwertyman100): KDE Plasma scanning windows out of their own planes, which became multi-plane capture in 0.6.0 and 0.6.1 ([rustdesk/rustdesk#17187](https://github.com/rustdesk/rustdesk/issues/17187))
-- <img src="https://github.com/KawaDavid.png?size=40" width="20" height="20" alt=""> [KawaDavid](https://github.com/KawaDavid): an AMD Radeon 610M through RustDesk, 0.6.1 and then 0.6.4 ([#88](https://github.com/fxd0h/libdrmtap/issues/88))
-- <img src="https://github.com/hitokiri149.png?size=40" width="20" height="20" alt=""> [hitokiri149](https://github.com/hitokiri149): a Proxmox VM with Kubuntu and no GPU, which showed the 8-bit orders KWin 6 scans out and became 0.6.5 ([discussion 10016](https://github.com/rustdesk/rustdesk/discussions/10016))
-- <img src="https://github.com/rustdesk.png?size=40" width="20" height="20" alt=""> [rustdesk](https://github.com/rustdesk) (zhou): the reviews that took libdrmtap upstream, the design review of the cursor hotspot provenance ([#59](https://github.com/fxd0h/libdrmtap/pull/59)), the report of EGL loaded on i915 ([#86](https://github.com/fxd0h/libdrmtap/issues/86)), and the mirror at rustdesk-org
-- <img src="https://github.com/fufesou.png?size=40" width="20" height="20" alt=""> [fufesou](https://github.com/fufesou): the reviews of the RustDesk side, including the one that found the login screen capture had never worked on a real greeter
+- <img src="https://github.com/GK-Gaming.png?size=64" width="32" height="32" alt=""> [GK-Gaming](https://github.com/GK-Gaming): testing on an AMD RX Vega 64, and the bugs it found ([#26](https://github.com/fxd0h/libdrmtap/issues/26), [#36](https://github.com/fxd0h/libdrmtap/issues/36))
+- <img src="https://github.com/huzhifeng.png?size=64" width="32" height="32" alt=""> [huzhifeng](https://github.com/huzhifeng): Intel Raptor Lake with a hybrid NVIDIA GPU, which showed that `-Degl` has to be `enabled` ([#45](https://github.com/fxd0h/libdrmtap/issues/45))
+- <img src="https://github.com/bjaraujo.png?size=64" width="32" height="32" alt=""> [bjaraujo](https://github.com/bjaraujo): the point about the blast radius of the helper ([#52](https://github.com/fxd0h/libdrmtap/issues/52)), which became the build without a helper ([#53](https://github.com/fxd0h/libdrmtap/issues/53))
+- <img src="https://github.com/anonymix007.png?size=64" width="32" height="32" alt=""> [anonymix007](https://github.com/anonymix007): asked for the safe Rust wrapper of `drmtap_grab_desc` and for higher level types in the Rust API ([#60](https://github.com/fxd0h/libdrmtap/issues/60), [#61](https://github.com/fxd0h/libdrmtap/issues/61))
+- <img src="https://github.com/qwertyman100.png?size=64" width="32" height="32" alt=""> [qwertyman100](https://github.com/qwertyman100): KDE Plasma scanning windows out of their own planes, which became multi-plane capture in 0.6.0 and 0.6.1 ([rustdesk/rustdesk#17187](https://github.com/rustdesk/rustdesk/issues/17187))
+- <img src="https://github.com/KawaDavid.png?size=64" width="32" height="32" alt=""> [KawaDavid](https://github.com/KawaDavid): an AMD Radeon 610M through RustDesk, 0.6.1 and then 0.6.4 ([#88](https://github.com/fxd0h/libdrmtap/issues/88))
+- <img src="https://github.com/hitokiri149.png?size=64" width="32" height="32" alt=""> [hitokiri149](https://github.com/hitokiri149): a Proxmox VM with Kubuntu and no GPU, which showed the 8-bit orders KWin 6 scans out and became 0.6.5 ([discussion 10016](https://github.com/rustdesk/rustdesk/discussions/10016))
+- <img src="https://github.com/rustdesk.png?size=64" width="32" height="32" alt=""> [rustdesk](https://github.com/rustdesk) (zhou): the reviews that took libdrmtap upstream, the design review of the cursor hotspot provenance ([#59](https://github.com/fxd0h/libdrmtap/pull/59)), the report of EGL loaded on i915 ([#86](https://github.com/fxd0h/libdrmtap/issues/86)), and the mirror at rustdesk-org
+- <img src="https://github.com/fufesou.png?size=64" width="32" height="32" alt=""> [fufesou](https://github.com/fufesou): the reviews of the RustDesk side, including the one that found the login screen capture had never worked on a real greeter
 
 **Reports on the RustDesk side that shaped the DRM work**
-<img src="https://github.com/jameth.png?size=40" width="20" height="20" alt=""> [jameth](https://github.com/jameth) ([rustdesk#15731](https://github.com/rustdesk/rustdesk/issues/15731)), <img src="https://github.com/AntoineGS.png?size=40" width="20" height="20" alt=""> [AntoineGS](https://github.com/AntoineGS) ([rustdesk#15952](https://github.com/rustdesk/rustdesk/issues/15952)), <img src="https://github.com/JornHermans.png?size=40" width="20" height="20" alt=""> [JornHermans](https://github.com/JornHermans) ([rustdesk#16175](https://github.com/rustdesk/rustdesk/issues/16175)), <img src="https://github.com/rishubil.png?size=40" width="20" height="20" alt=""> [rishubil](https://github.com/rishubil) ([rustdesk#16356](https://github.com/rustdesk/rustdesk/issues/16356)), <img src="https://github.com/qwertyman100.png?size=40" width="20" height="20" alt=""> [qwertyman100](https://github.com/qwertyman100) ([rustdesk#17187](https://github.com/rustdesk/rustdesk/issues/17187)), <img src="https://github.com/vlw.png?size=40" width="20" height="20" alt=""> [vlw](https://github.com/vlw) ([rustdesk#17543](https://github.com/rustdesk/rustdesk/issues/17543)), <img src="https://github.com/thephet.png?size=40" width="20" height="20" alt=""> [thephet](https://github.com/thephet) ([discussion 10016](https://github.com/rustdesk/rustdesk/discussions/10016)), <img src="https://github.com/maravento.png?size=40" width="20" height="20" alt=""> [maravento](https://github.com/maravento) ([discussion 15857](https://github.com/rustdesk/rustdesk/discussions/15857)), <img src="https://github.com/xlionjuan.png?size=40" width="20" height="20" alt=""> [xlionjuan](https://github.com/xlionjuan) ([discussion 15821](https://github.com/rustdesk/rustdesk/discussions/15821)), <img src="https://github.com/eriksenfredrik.png?size=40" width="20" height="20" alt=""> [eriksenfredrik](https://github.com/eriksenfredrik) ([discussion 15909](https://github.com/rustdesk/rustdesk/discussions/15909)), <img src="https://github.com/Elves1968.png?size=40" width="20" height="20" alt=""> [Elves1968](https://github.com/Elves1968) ([discussion 16513](https://github.com/rustdesk/rustdesk/discussions/16513)), <img src="https://github.com/jensvonbulow.png?size=40" width="20" height="20" alt=""> [jensvonbulow](https://github.com/jensvonbulow) ([discussion 16811](https://github.com/rustdesk/rustdesk/discussions/16811)), <img src="https://github.com/AJcubes.png?size=40" width="20" height="20" alt=""> [AJcubes](https://github.com/AJcubes) ([discussion 16967](https://github.com/rustdesk/rustdesk/discussions/16967)), <img src="https://github.com/shanctech31-ship-it.png?size=40" width="20" height="20" alt=""> [shanctech31-ship-it](https://github.com/shanctech31-ship-it) ([discussion 17103](https://github.com/rustdesk/rustdesk/discussions/17103)), <img src="https://github.com/dev-from-eighties.png?size=40" width="20" height="20" alt=""> [dev-from-eighties](https://github.com/dev-from-eighties) ([discussion 17374](https://github.com/rustdesk/rustdesk/discussions/17374))
+<img src="https://github.com/jameth.png?size=64" width="32" height="32" alt=""> [jameth](https://github.com/jameth) ([rustdesk#15731](https://github.com/rustdesk/rustdesk/issues/15731)), <img src="https://github.com/AntoineGS.png?size=64" width="32" height="32" alt=""> [AntoineGS](https://github.com/AntoineGS) ([rustdesk#15952](https://github.com/rustdesk/rustdesk/issues/15952)), <img src="https://github.com/JornHermans.png?size=64" width="32" height="32" alt=""> [JornHermans](https://github.com/JornHermans) ([rustdesk#16175](https://github.com/rustdesk/rustdesk/issues/16175)), <img src="https://github.com/rishubil.png?size=64" width="32" height="32" alt=""> [rishubil](https://github.com/rishubil) ([rustdesk#16356](https://github.com/rustdesk/rustdesk/issues/16356)), <img src="https://github.com/qwertyman100.png?size=64" width="32" height="32" alt=""> [qwertyman100](https://github.com/qwertyman100) ([rustdesk#17187](https://github.com/rustdesk/rustdesk/issues/17187)), <img src="https://github.com/vlw.png?size=64" width="32" height="32" alt=""> [vlw](https://github.com/vlw) ([rustdesk#17543](https://github.com/rustdesk/rustdesk/issues/17543)), <img src="https://github.com/thephet.png?size=64" width="32" height="32" alt=""> [thephet](https://github.com/thephet) ([discussion 10016](https://github.com/rustdesk/rustdesk/discussions/10016)), <img src="https://github.com/maravento.png?size=64" width="32" height="32" alt=""> [maravento](https://github.com/maravento) ([discussion 15857](https://github.com/rustdesk/rustdesk/discussions/15857)), <img src="https://github.com/xlionjuan.png?size=64" width="32" height="32" alt=""> [xlionjuan](https://github.com/xlionjuan) ([discussion 15821](https://github.com/rustdesk/rustdesk/discussions/15821)), <img src="https://github.com/eriksenfredrik.png?size=64" width="32" height="32" alt=""> [eriksenfredrik](https://github.com/eriksenfredrik) ([discussion 15909](https://github.com/rustdesk/rustdesk/discussions/15909)), <img src="https://github.com/Elves1968.png?size=64" width="32" height="32" alt=""> [Elves1968](https://github.com/Elves1968) ([discussion 16513](https://github.com/rustdesk/rustdesk/discussions/16513)), <img src="https://github.com/jensvonbulow.png?size=64" width="32" height="32" alt=""> [jensvonbulow](https://github.com/jensvonbulow) ([discussion 16811](https://github.com/rustdesk/rustdesk/discussions/16811)), <img src="https://github.com/AJcubes.png?size=64" width="32" height="32" alt=""> [AJcubes](https://github.com/AJcubes) ([discussion 16967](https://github.com/rustdesk/rustdesk/discussions/16967)), <img src="https://github.com/shanctech31-ship-it.png?size=64" width="32" height="32" alt=""> [shanctech31-ship-it](https://github.com/shanctech31-ship-it) ([discussion 17103](https://github.com/rustdesk/rustdesk/discussions/17103)), <img src="https://github.com/dev-from-eighties.png?size=64" width="32" height="32" alt=""> [dev-from-eighties](https://github.com/dev-from-eighties) ([discussion 17374](https://github.com/rustdesk/rustdesk/discussions/17374))
 
-If you reported something and are not here, it is an oversight: open an issue and we will fix it.
+If you reported something and are not here, it is an oversight: open an issue and I will fix it.
 
 ## License
 
-[MIT License](LICENSE) — Use it anywhere, in anything.
+[MIT License](LICENSE).
 
-We chose MIT specifically so projects like RustDesk (AGPLv3), Sunshine, and proprietary software can all integrate libdrmtap without license conflicts.
+I do not give a damn about licenses. Software wants to be free, and intellectual property is a grift run by people who never wrote a line of code. Take it, fork it, sell it, put it in RustDesk (AGPLv3), Sunshine, your proprietary thing or your fridge. Just go build something.
 
 ---
 
 <div align="center">
 
-**libdrmtap** — Framebuffer capture for the Linux kernel, no compositor required.
+**libdrmtap**: framebuffer capture for the Linux kernel, no compositor required.
 
-Built with ❤️, frustration, and AI agents.
+Built with frustration and AI agents.
 
 </div>
