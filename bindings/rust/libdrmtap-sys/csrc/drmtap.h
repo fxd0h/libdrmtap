@@ -1174,7 +1174,8 @@ int drmtap_deswizzle(const void *src, void *dst,
  * Supported conversions:
  *   - XR30/AR30/XB30/AB30 (10-bit, RGB or BGR order) → XRGB8888/ARGB8888
  *   - XBGR8888/ABGR8888, BGRX8888/BGRA8888, RGBX8888/RGBA8888 → ARGB8888/XRGB8888
- *     (an X source written as ARGB8888 gets alpha 0xFF; src == dst works)
+ *     (an X source written as ARGB8888 gets alpha 0xFF)
+ * src == dst is allowed when src_stride == dst_stride.
  *   - Same format → copy
  *
  * @param src        Source pixel data
@@ -1186,7 +1187,8 @@ int drmtap_deswizzle(const void *src, void *dst,
  * @param src_format Source DRM fourcc (e.g., DRM_FORMAT_XRGB2101010)
  * @param dst_format Destination DRM fourcc (e.g., DRM_FORMAT_XRGB8888)
  * @return 0 on success, -ENOTSUP if conversion not supported, -EINVAL on
- *         NULL/zero-size arguments or a src/dst stride narrower than width*4
+ *         NULL/zero-size arguments, a src/dst stride narrower than width*4,
+ *         or src == dst with different strides
  */
 int drmtap_convert_format(const void *src, void *dst,
                           uint32_t width, uint32_t height,
