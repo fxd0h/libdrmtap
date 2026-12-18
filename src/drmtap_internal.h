@@ -99,8 +99,10 @@ struct drmtap_ctx {
         uint32_t fb_id;         /* KMS framebuffer id (0 = slot unused) */
         uint32_t gem_handle;    /* GEM handle from GetFB2 import */
         int      prime_fd;      /* DMA-BUF fd */
-        void    *mmap_ptr;      /* persistent mmap */
-        size_t   mmap_size;     /* mapped region size */
+        void    *mmap_ptr;      /* persistent mmap, pointing at the plane */
+        size_t   mmap_size;     /* plane bytes readable at mmap_ptr */
+        void    *map_base;      /* what munmap takes: the page-aligned start */
+        size_t   map_len;       /* and its length */
         uint32_t width, height, stride;
         /* The framebuffer OBJECT width, kept alongside `width` (which is the
          * SCANNED-OUT width and may be narrower on a padded scanout). Transfer and
