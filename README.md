@@ -595,6 +595,10 @@ Areas where we especially need help:
 - 📖 **Documentation and examples** — tutorials, man pages
 - 🌐 **Integration patches** — RustDesk, Sunshine, and other remote desktop projects
 
+## Star history
+
+[![Star history](https://api.star-history.com/svg?repos=fxd0h/libdrmtap&type=Date)](https://star-history.com/#fxd0h/libdrmtap&Date)
+
 ## Acknowledgements
 
 Thanks to everyone who reported a bug, tested on their own hardware or sent code. Most of what works on GPUs we do not own works because of them.
