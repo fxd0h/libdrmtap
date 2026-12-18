@@ -55,6 +55,16 @@ The 8-bit orders other than `XRGB8888`/`ARGB8888` now come out of `drmtap_grab_m
   the plane exactly, where 0.6.4 read the bytes before it or returned no frame. On the
   Orin (`offsets[0]` is 0 there) the capture is the same as before. New test:
   `test_plane_offset`.
+- `drmtap_frame_owns_data()` compared the frame pointer with the start of the mapping, so a
+  frame mapped at a non-zero offset answered 0 and the Rust wrapper copied it. It now checks
+  that the pointer falls inside the mapping.
+- A V3 frame whose dma-buf cannot be mapped for the CPU, on a linear scanout with no EGL,
+  returned success with `data` set to NULL. It now fails with `-EIO`, as the direct path
+  does. Measured with a plane that ends exactly at the end of its buffer, so offset +
+  pitch * height is past it: such a frame fails on every path, it is not captured.
+- `drmtap_convert_dmabuf()` and the CPU compose of a packet refuse an `offsets[0]` or a
+  pitch that is not a multiple of 4 with `-EINVAL`: the converters read rows as 32-bit
+  words.
 ### Removed: dead code, no API change
 - `gpu_generic.c` and the per-vendor `*_process()` functions in `gpu_intel.c`, `gpu_amd.c`
   and `gpu_nvidia.c`: nothing called them, every frame goes through `drm_grab.c`. The

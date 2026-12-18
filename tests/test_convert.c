@@ -337,6 +337,9 @@ static void test_plane_offset(drmtap_ctx *ctx) {
         check(frame.data && memcmp(frame.data, plane, (size_t)W * H * 4) == 0,
               "pixels read from offsets[0], not from the start of the buffer");
     }
+    desc.offsets[0] = OFF - 2;  /* in bounds, but rows would be read as misaligned 32-bit words */
+    ret = drmtap_convert_dmabuf(ctx, &desc, &frame);
+    check(ret == -EINVAL, "an offset that is not 4-byte aligned is refused");
     close(fd);
 }
 
