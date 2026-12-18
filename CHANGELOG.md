@@ -6,7 +6,7 @@ the `libdrmtap` wrapper crate all share ONE version. 0.5.0 declared that move an
 did not complete it - the wrapper still shipped 0.3.4 pinned to a `-sys` range that
 could not reach 0.5.0 - so the shared line only actually holds from 0.5.1.
 
-## [0.6.5] - 2026-12-17
+## [0.6.5] - 2026-12-18
 The 8-bit orders other than `XRGB8888`/`ARGB8888` now come out of `drmtap_grab_mapped()` as
 `XRGB8888`, like the 10-bit, 16-bit and FP16 scanouts already did.
 ### Changed: `drmtap_grab_mapped()` reorders `XBGR8888`, `BGRX8888` and `RGBX8888`
