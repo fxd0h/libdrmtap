@@ -332,6 +332,9 @@ static void test_convert_rgb8_orders(void) {
         TEST_ASSERT(drmtap_convert_format(buf, buf, 2, 1, 8, 8, cases[c].fourcc, xr24) == 0);
         TEST_ASSERT(buf[0] == 0x11 && buf[1] == 0x22 && buf[2] == 0x33);
         TEST_ASSERT(buf[4] == 0xAA && buf[5] == 0xBB && buf[6] == 0xCC);
+        /* In place with a different dst stride would overwrite unread rows. */
+        uint8_t big[2 * 12];
+        TEST_ASSERT(drmtap_convert_format(big, big, 2, 2, 8, 12, cases[c].fourcc, xr24) == -EINVAL);
         printf("  PASS: %s -> XRGB8888/ARGB8888\n", cases[c].name);
     }
 }

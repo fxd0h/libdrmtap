@@ -20,7 +20,8 @@ The 8-bit orders other than `XRGB8888`/`ARGB8888` now come out of `drmtap_grab_m
   a caller that read `XBGR8888` from `frame->format` now gets `XRGB8888` and a copy it did not
   have before. `XRGB8888` and `ARGB8888` scanouts are returned as before, without a copy.
 - `drmtap_convert_format()` takes the same six orders to `XRGB8888` or `ARGB8888` (an X
-  source written as `ARGB8888` gets alpha `0xFF`) and works in place.
+  source written as `ARGB8888` gets alpha `0xFF`) and works in place when both strides are
+  equal; `src == dst` with different strides is refused with `-EINVAL`.
 - Measured in a Kubuntu 26.04 VM (Plasma 6.6.7): on `bochs` the grab gives the same pixels as
   the qemu screendump (mean difference 0.00, 48 before), and RustDesk 1.5.5 with only this
   library swapped captures the greeter and the session on `bochs` and `vkms` at 30 fps. On

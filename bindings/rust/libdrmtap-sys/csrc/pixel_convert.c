@@ -881,6 +881,11 @@ static int drmtap_convert_format_impl(const void *src, void *dst,
         (size_t)dst_stride < (size_t)width * 4u) {
         return -EINVAL;
     }
+    /* In place only row for row: a different dst stride would overwrite source
+     * rows that have not been read yet. */
+    if (src == dst && src_stride != dst_stride) {
+        return -EINVAL;
+    }
 
     /* Same format — just copy */
     if (src_format == dst_format) {
