@@ -44,7 +44,7 @@ _Static_assert(WIRE_MAX_FDS == DRMTAP_LAYERS_MAX_FDS,
 
 /* Must match values in drmtap-helper.c */
 #define HELPER_SOCKET_FD 3
-/* CMD_GRAB / CMD_GET_CURSOR / CMD_QUIT and the command frame (helper_cmd_grab_t,
+/* The CMD_* values and the command frame (helper_cmd_grab_t,
  * built via wire_cmd()) come from wire.h, shared with the helper. */
 #define RESP_OK    0x00
 

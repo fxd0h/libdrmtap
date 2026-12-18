@@ -125,9 +125,14 @@ if command -v meson >/dev/null 2>&1 && [ -d "$BUILD_DIR/meson-info" ]; then
 fi
 
 say "helper"
-helper=$(command -v drmtap-helper 2>/dev/null)
-[ -z "$helper" ] && [ -x /usr/local/bin/drmtap-helper ] && helper=/usr/local/bin/drmtap-helper
-[ -z "$helper" ] && [ -x "$BUILD_DIR/drmtap-helper" ] && helper=$BUILD_DIR/drmtap-helper
+# The fixed paths the library searches, in its order (src/privilege_helper.c),
+# then the build dir. PATH is not searched by the library, so not here either.
+helper=
+for p in /usr/lib/rustdesk/drmtap-helper /usr/libexec/drmtap-helper \
+         /usr/local/libexec/drmtap-helper /usr/local/bin/drmtap-helper \
+         /usr/bin/drmtap-helper /usr/lib/drmtap/drmtap-helper "$BUILD_DIR/drmtap-helper"; do
+    [ -x "$p" ] && { helper=$p; break; }
+done
 val helper_path "${helper:-not installed}"
 if [ -n "$helper" ]; then
     val helper_caps "$(getcap "$helper" 2>/dev/null || echo '(getcap unavailable)')"
@@ -225,30 +230,15 @@ if [ "$ppm_ok" = 1 ]; then
 fi
 
 say "verdict"
-if grep -q 'unknown command' "$log"; then
-    # The helper speaks a versioned command frame and closes the connection on a
-    # mismatch, so an installed helper older than the library fails as an opaque
-    # "unknown command" plus a generic helper-failed errno. Name it here, because
-    # nothing in that pair points at the actual cause.
-    echo "the INSTALLED HELPER IS STALE: it does not speak this library's helper"
-    echo "protocol. reinstall it from the same build as the .so above. keep it"
-    echo "restricted while you do -- it carries CAP_SYS_ADMIN, so it must not be"
-    echo "world-executable (SECURITY.md), which is why this is not a plain install:"
-    # %q so a build dir with a space or a quote in it cannot produce a copy-paste
-    # line that means something other than what it looks like.
-    printf '    sudo install -m 0750 -o root -g <capture-group> %q /usr/local/bin/drmtap-helper\n' \
-        "$BUILD_DIR/drmtap-helper"
-    echo "    sudo setcap cap_sys_admin+ep /usr/local/bin/drmtap-helper"
-    echo "then re-run this script. everything below is downstream of that."
-elif [ "$ppm_ok" = 0 ] && [ "$rc" -eq 0 ]; then
+if [ "$ppm_ok" = 0 ] && [ "$rc" -eq 0 ]; then
     echo "the capture reported success but its output is not a usable ppm (see"
     echo "ppm_valid above). that is a problem with the run, not with the detile;"
     echo "the debug log below says what happened."
 elif [ "$rc" -ne 0 ]; then
     echo "capture FAILED. the error line from the log:"
-    # screenshot.c has three failure messages, not two: drmtap_open failing prints
-    # "Failed to open". Without it this heading is printed with nothing under it.
-    grep -iE 'Capture failed|No pixel data|Failed to open' "$log" | head -3
+    # Every failure message screenshot.c prints; a missing one leaves this heading
+    # with nothing under it.
+    grep -iE 'Capture failed|No pixel data|Failed to open|No displays found|Unsupported pixel format|malloc failed' "$log" | head -3
 elif [ "${nonzero:-0}" -eq 0 ]; then
     echo "capture returned a frame but every pixel is black."
     echo "the EGL convert result below is the diagnosis."

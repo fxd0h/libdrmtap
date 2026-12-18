@@ -30,10 +30,10 @@ if [ -z "$doc" ] || [ -z "$code" ]; then
     exit 1
 fi
 
-if ! diff <(echo "$doc") <(echo "$code") > /tmp/helper-paths.diff 2>&1; then
+if ! d=$(diff <(echo "$doc") <(echo "$code") 2>&1); then
     echo "check-helper-paths: MISMATCH between include/drmtap.h and src/privilege_helper.c" >&2
     echo "  < documented    > actually searched" >&2
-    sed 's/^/  /' /tmp/helper-paths.diff >&2
+    echo "$d" | sed 's/^/  /' >&2
     exit 1
 fi
 

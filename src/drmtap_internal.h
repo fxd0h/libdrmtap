@@ -121,7 +121,7 @@ struct drmtap_ctx {
          * carries no _priv and is never released. Without this flag each slot
          * accumulated one unmatched START per frame for its whole lifetime. */
         int      sync_started;
-    } fast_slots[4];
+    } fast_slots[DRMTAP_FAST_SLOTS];
     uint32_t fast_plane_id;         /* cached primary plane id */
     uint32_t fast_last_fb_id;       /* fb_id from last capture (change detect) */
     int      fast_initialized;      /* 1 = plane found, slots ready */
@@ -400,19 +400,9 @@ int drmtap_helper_get_cursor(drmtap_ctx *ctx, drmtap_cursor_info *cursor);
  * privilege-vs-race decision is unit-tested without a DRM device. */
 int drmtap_cursor_needs_helper(int fb2_ok, int err, int had_handle);
 
-/* GPU backend: generic linear (gpu_generic.c) */
-int drmtap_gpu_generic_match(const char *driver);
-int drmtap_gpu_generic_process(drmtap_ctx *ctx, void *data,
-                               uint32_t width, uint32_t height,
-                               uint32_t stride, uint32_t format,
-                               uint64_t modifier);
 
-/* GPU backend: Intel i915/xe (gpu_intel.c) */
+/* Intel i915/xe: driver match and the GTT read of a swizzled buffer (gpu_intel.c) */
 int drmtap_gpu_intel_match(const char *driver);
-int drmtap_gpu_intel_process(drmtap_ctx *ctx, void *data,
-                             uint32_t width, uint32_t height,
-                             uint32_t stride, uint32_t format,
-                             uint64_t modifier);
 int drmtap_intel_gtt_map_if_swizzled(drmtap_ctx *ctx, int drm_fd, uint32_t handle,
                                      size_t len, void **out, size_t *map_len);
 /* 1 when the buffer behind handle is tiled with a bit-6 swizzle (GET_TILING), else 0.
@@ -425,19 +415,11 @@ int drmtap_intel_gtt_map(drmtap_ctx *ctx, int drm_fd, uint32_t handle,
 int drmtap_intel_gtt_wanted(int (*swizzled)(const void *), int (*egl_available)(const void *),
                             const void *arg);
 
-/* GPU backend: AMD amdgpu (gpu_amd.c) */
+/* AMD amdgpu/radeon: driver match (gpu_amd.c) */
 int drmtap_gpu_amd_match(const char *driver);
-int drmtap_gpu_amd_process(drmtap_ctx *ctx, void *data,
-                           uint32_t width, uint32_t height,
-                           uint32_t stride, uint32_t format,
-                           uint64_t modifier);
 
-/* GPU backend: Nvidia (gpu_nvidia.c) */
+/* Nvidia: driver match (gpu_nvidia.c) */
 int drmtap_gpu_nvidia_match(const char *driver);
-int drmtap_gpu_nvidia_process(drmtap_ctx *ctx, void *data,
-                              uint32_t width, uint32_t height,
-                              uint32_t stride, uint32_t format,
-                              uint64_t modifier);
 
 /* Ensure *buf holds at least `size` bytes: grow-once, never shrinks, capped
  * at DRMTAP_MAX_FB_BYTES. Contents are not preserved across a grow. Returns

@@ -300,7 +300,7 @@ int main(int argc, char **argv) {
     signal(SIGTERM, handle_signal);
 
     /* Open DRM capture context */
-    debug_input = (getenv("DRMTAP_DEBUG") != NULL);
+    { const char *d = getenv("DRMTAP_DEBUG"); debug_input = (d && strcmp(d, "1") == 0); }
     drmtap_config cfg = {0};
     cfg.debug = debug_input;
 

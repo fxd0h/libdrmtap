@@ -74,7 +74,7 @@ int main(int argc, char *argv[]) {
     /* Open capture context */
     drmtap_config cfg = {0};
     cfg.device_path = device;
-    cfg.debug = (getenv("DRMTAP_DEBUG") != NULL);
+    { const char *d = getenv("DRMTAP_DEBUG"); cfg.debug = (d && strcmp(d, "1") == 0); }
 
     drmtap_ctx *ctx = drmtap_open(&cfg);
     if (!ctx) {

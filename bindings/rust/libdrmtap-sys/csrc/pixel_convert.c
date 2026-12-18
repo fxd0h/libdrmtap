@@ -13,7 +13,6 @@
  * Tiling formats handled:
  *   - Intel X-TILED: 512 bytes wide × 8 rows (128 pixels × 8 rows at 32bpp)
  *   - Intel Y-TILED: 128 bytes wide × 32 rows (32 pixels × 32 rows at 32bpp)
- *   - Nvidia X-TILED: 16 pixels × 128 rows per tile
  *   - Linear: no conversion needed
  *
  * Pixel format conversions:
@@ -147,29 +146,10 @@ static int deswizzle_intel_y_tiled(const void *src, void *dst,
     return 0;
 }
 
-/* ========================================================================= */
-/* Nvidia tiling deswizzle                                                   */
-/* ========================================================================= */
-
-/**
- * Nvidia X-TILED (blocklinear) layout:
- *   Each tile is 16 pixels wide × 128 rows.
- *   At 32bpp, each tile is 64 bytes wide × 128 rows = 8192 bytes.
- *   Reference: kmsvnc convert_nvidia_x_tiled_kmsbuf()
- */
-#define NV_TILE_WIDTH  16     /* pixels */
-#define NV_TILE_HEIGHT 128    /* rows */
-
-/* The Nvidia block-linear deswizzler lived here and was removed in this commit.
- * It had never run: the dispatcher tested vendor 0x10, which is not a vendor at
- * all (DRM_FORMAT_MOD_VENDOR_NVIDIA is 0x03; 0x10 is the low byte of the
- * block-linear encoding), so no modifier any driver emits ever reached it, and
- * the roundtrip test hard-coded the same wrong constant and certified it.
- *
- * Rather than switch on an untried decoder to satisfy a table in the README, the
- * vendor now fails closed and the README says so. `git log -S deswizzle_nvidia_x_tiled`
- * has the implementation for whoever validates it against a real Tegra scanout;
- * tests/test_deswizzle.c still carries the tiling loop it was written against. */
+/* Nvidia block-linear has no CPU deswizzle: drmtap_deswizzle() answers -ENOTSUP
+ * for that vendor and the EGL path detiles it. An earlier decoder here never ran
+ * (it tested vendor byte 0x10, not DRM_FORMAT_MOD_VENDOR_NVIDIA) and was removed;
+ * `git log -S deswizzle_nvidia_x_tiled` has it. */
 
 
 /* ========================================================================= */

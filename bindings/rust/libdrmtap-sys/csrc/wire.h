@@ -67,7 +67,7 @@
 typedef struct {
     uint32_t magic;    /* HELPER_PROTO_MAGIC */
     uint16_t version;  /* HELPER_PROTO_VERSION */
-    uint16_t type;     /* CMD_GRAB / CMD_GET_CURSOR / CMD_QUIT */
+    uint16_t type;     /* one of the CMD_* values above */
     uint32_t length;   /* total frame length in bytes (== sizeof(helper_cmd_grab_t)) */
     uint32_t crtc_id;  /* target CRTC id (0 = auto-select first active) */
 } helper_cmd_grab_t;   /* 16 bytes, naturally aligned, no padding */
