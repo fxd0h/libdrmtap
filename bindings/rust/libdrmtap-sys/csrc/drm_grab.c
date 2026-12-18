@@ -127,12 +127,10 @@ static int drmtap_force_mmap_fail(void) {
 
 typedef struct {
     int prime_fd;           /* DMA-BUF fd from PrimeHandleToFD */
-    int helper_drm_fd;      /* DRM fd from helper (needs close on release) */
-    void *mapped;           /* mmap'd or malloc'd pixel buffer */
+    void *mapped;           /* mmap'd pixel buffer, or MAP_FAILED when the pixels
+                               live in a ctx-owned buffer */
     size_t mapped_size;     /* size of mapped region */
     uint32_t gem_handle;    /* GEM handle (needs close) */
-    int used_dumb_map;      /* 1 if mapped via dumb buffer (virtio_gpu) */
-    int is_heap_buf;        /* 1 if mapped is malloc'd (helper v2 pixel path) */
     int sync_started;       /* 1 if dmabuf_sync_start succeeded — release issues
                                the matching SYNC_END only then (no END w/o START) */
 } frame_priv_t;
@@ -1919,14 +1917,11 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
             drmModeFreeFB2(fb2);
             return -ENOMEM;
         }
-        priv->helper_drm_fd = -1;
         priv->prime_fd = -1;
         priv->gem_handle = 0;
         /* pixel_buf is ctx-owned and reused; priv must never free/munmap it. */
         priv->mapped = MAP_FAILED;
         priv->mapped_size = 0;
-        priv->used_dumb_map = 1;        /* skip dmabuf_sync in release */
-        priv->is_heap_buf = 0;          /* ctx owns the buffer; do not free */
 
         /* Fill frame info from helper metadata */
         memset(frame, 0, sizeof(*frame));
@@ -2015,7 +2010,6 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
                  * heap path above and bracket the CPU read with DMA_BUF_SYNC so
                  * cache-coherency is correct (stale pixels otherwise, notably on
                  * ARM/Jetson). The matching SYNC_END runs in the cleanup block. */
-                priv->used_dumb_map = 0;
                 priv->sync_started = (dmabuf_sync_start(dmabuf_fd) == 0);
 
                 drmtap_debug_log(ctx,
@@ -2076,7 +2070,7 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
 
         /* V2 fallback: pixel data received into ctx->pixel_buf. frame->data
          * borrows that buffer — valid until the next grab or drmtap_close();
-         * priv must not free it (is_heap_buf=0, mapped=MAP_FAILED above). */
+         * priv must not free it (mapped=MAP_FAILED above). */
         frame->dma_buf_fd = -1;
         frame->data = pixel_buf;
         frame->_priv = priv;
@@ -2109,7 +2103,6 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
         goto cleanup;
     }
     priv->prime_fd = prime_fd;
-    priv->helper_drm_fd = -1;
     priv->gem_handle = fb2->handles[0];
     pending_gem = 0;  /* priv owns it now */
     priv->mapped = MAP_FAILED;
@@ -2151,7 +2144,6 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
             } else {
                 mapped = virtio_dumb_mmap(ctx, fb2->handles[0], size);
                 if (mapped != MAP_FAILED) {
-                    priv->used_dumb_map = 1;
                     drmtap_debug_log(ctx,
                         "virtio: dumb-mapped %zu bytes at %p", size, mapped);
                 }
@@ -2484,12 +2476,10 @@ static int gpu_auto_process(drmtap_ctx *ctx, void *data,
 
     /* --- EGL path: import DMA-BUF, GPU renders to linear RGBA ---
      *
-     * This path requires a valid dma_buf_fd, which is only available when
-     * the process has CAP_SYS_ADMIN (direct DRM access). In helper mode,
-     * dma_buf_fd == -1 because the V2 protocol sends pixel data via socket
-     * instead of passing the fd via SCM_RIGHTS. For CCS-compressed
-     * framebuffers, this means we fall to the CPU path which returns
-     * -ENOTSUP, and the raw data is returned as-is. */
+     * This path needs a dma_buf_fd. The direct path exports one; through the
+     * helper a non-linear scanout also arrives with its fd (V3), and only a
+     * linear one comes as pixels (V2), which needs no detile. Without EGL a
+     * CCS scanout reaches the CPU path below and fails with -ENOTSUP. */
 #ifdef HAVE_EGL
     drmtap_debug_log(ctx, "EGL check: fd=%d avail=%d mod=0x%lx",
             frame->dma_buf_fd, drmtap_gpu_egl_available(ctx),
@@ -2856,9 +2846,7 @@ void drmtap_frame_release(drmtap_ctx *ctx, drmtap_frame_info *frame) {
     if (priv) {
         /* Free or unmap pixel buffer */
         if (priv->mapped && priv->mapped_size > 0) {
-            if (priv->is_heap_buf) {
-                free(priv->mapped);
-            } else if (priv->mapped != MAP_FAILED) {
+            if (priv->mapped != MAP_FAILED) {
                 if (priv->sync_started && priv->prime_fd >= 0) {
                     dmabuf_sync_end(priv->prime_fd);
                 }
@@ -2869,11 +2857,6 @@ void drmtap_frame_release(drmtap_ctx *ctx, drmtap_frame_info *frame) {
         /* Close DMA-BUF fd */
         if (priv->prime_fd >= 0) {
             close(priv->prime_fd);
-        }
-
-        /* Close helper DRM fd */
-        if (priv->helper_drm_fd >= 0) {
-            close(priv->helper_drm_fd);
         }
 
         /* Close the GEM handle drmModeGetFB2 handed us on the direct path

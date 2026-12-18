@@ -518,7 +518,6 @@ libdrmtap/
 │   ├── gpu_intel.c              # Intel CPU deswizzle fallback
 │   ├── gpu_amd.c                # AMD CPU deswizzle fallback
 │   ├── gpu_nvidia.c             # Nvidia CPU deswizzle fallback
-│   ├── gpu_generic.c            # Generic/VM backend (linear)
 │   ├── cursor.c                 # Hardware cursor capture
 │   ├── cursor_copy.h            # Cursor readback shared with the helper
 │   ├── layers.h                 # Plane list and the packet between processes

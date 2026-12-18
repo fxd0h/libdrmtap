@@ -422,8 +422,6 @@ static drmtap_ctx *drmtap_open_impl(const drmtap_config *config) {
     drmtap_debug_log(ctx, "context opened: %s (%s)",
                      ctx->device_path, ctx->driver_name);
 
-    /* TODO: Phase 3 — locate and spawn helper if needed */
-
     return ctx;
 
 fail:

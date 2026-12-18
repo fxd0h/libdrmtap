@@ -30,7 +30,6 @@ src/gpu_egl.c:gpu_egl.c
 src/gpu_intel.c:gpu_intel.c
 src/gpu_amd.c:gpu_amd.c
 src/gpu_nvidia.c:gpu_nvidia.c
-src/gpu_generic.c:gpu_generic.c
 helper/drmtap-helper.c:drmtap-helper.c
 include/drmtap.h:drmtap.h
 src/drmtap_internal.h:drmtap_internal.h
@@ -59,9 +58,43 @@ for pair in $pairs; do
         cp "$tmp/$dst" "$csrc/$dst"
     fi
 done
-
+# A file left in csrc/ that is no longer in the list (a source that was removed)
+# still ships in the crate: delete it, or report it in --check.
+dsts=" $(for pair in $pairs; do printf '%s ' "${pair##*:}"; done)"
+for f in "$csrc"/*; do
+    name="$(basename "$f")"
+    case "$dsts" in
+    *" $name "*) ;;
+    *)
+        if [ "$check" = 1 ]; then
+            echo "STALE: csrc/$name is not in this list" >&2
+            rc=1
+        else
+            rm -f "$f"
+            echo "removed stale csrc/$name"
+        fi
+        ;;
+    esac
+done
+# build.rs compiles its own list of csrc/*.c: every .c it names must be copied
+# here, and every .c copied here must be compiled (or be the helper).
+buildrs="$root/bindings/rust/libdrmtap-sys/build.rs"
+for name in $(sed -n 's/.*csrc\.join("\([^"]*\.c\)").*/\1/p' "$buildrs"); do
+    case "$dsts" in
+    *" $name "*) ;;
+    *) echo "BUILD.RS: compiles csrc/$name, which this script does not copy" >&2; rc=1 ;;
+    esac
+done
+for pair in $pairs; do
+    name="${pair##*:}"
+    case "$name" in
+    *.c) grep -q "csrc.join(\"$name\")" "$buildrs" || {
+            echo "BUILD.RS: csrc/$name is copied but build.rs never compiles it" >&2; rc=1; } ;;
+    esac
+done
 if [ "$check" = 1 ]; then
     [ $rc -eq 0 ] && echo "csrc/ is in sync with the library"
     exit $rc
 fi
+[ $rc -eq 0 ] || exit $rc
 echo "csrc/ regenerated from the library"

@@ -26,7 +26,6 @@ fn main() {
             csrc.join("gpu_intel.c"),
             csrc.join("gpu_amd.c"),
             csrc.join("gpu_nvidia.c"),
-            csrc.join("gpu_generic.c"),
         ])
         .include(csrc)
         .define("_GNU_SOURCE", None)

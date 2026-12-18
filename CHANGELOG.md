@@ -38,6 +38,17 @@ The 8-bit orders other than `XRGB8888`/`ARGB8888` now come out of `drmtap_grab_m
   library swapped captures the greeter and the session on `bochs` and `vkms` at 30 fps. On
   Meteor Lake (`XRGB8888`, dma-buf path) RustDesk captures as with 0.6.4, libEGL 0 in its root
   service.
+### Removed: dead code, no API change
+- `gpu_generic.c` and the per-vendor `*_process()` functions in `gpu_intel.c`, `gpu_amd.c`
+  and `gpu_nvidia.c`: nothing called them, every frame goes through `drm_grab.c`. The
+  vendor `*_match()` functions and the Intel GTT read stay. The exported symbols are the
+  same 34.
+- The `libva` dependency check in `meson.build`: no source used libva.
+- Two fields of the per-frame state that were never set (`helper_drm_fd`, `is_heap_buf`),
+  one that was never read, and the release branches only they could reach.
+- `tools/sync-crate.sh` now removes a file left in the crate sources by a removed source,
+  and fails when `build.rs` and its own list disagree. `tools/drmtap-report.sh` looks for
+  the helper where the library does.
 ### Documentation
 - The header, the READMEs, the crate docs and `docs/research` were checked against the code
   and corrected. `docs/research/05` now shows the real structs and the `DrmTap` Rust type,

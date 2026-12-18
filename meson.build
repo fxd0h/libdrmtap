@@ -57,9 +57,6 @@ if have_hdr_metadata
 endif
 threads_dep = dependency('threads')
 
-# Optional: libva for GPU-accelerated backends
-libva_dep = dependency('libva', required: false)
-libva_drm_dep = dependency('libva-drm', required: false)
 
 # Optional: EGL/GLES2 for GPU-universal detiling backend
 egl_dep = dependency('egl', required: false)
@@ -81,7 +78,6 @@ lib_sources = files(
     'src/drmtap.c',
     'src/drm_enumerate.c',
     'src/drm_grab.c',
-    'src/gpu_generic.c',
     'src/pixel_convert.c',
 )
 
@@ -93,14 +89,6 @@ lib_sources += files(
     'src/gpu_amd.c',
 )
 
-# Link VAAPI if available (used by gpu_intel/gpu_amd _process functions)
-if libva_dep.found() and libva_drm_dep.found()
-    lib_deps += [libva_dep, libva_drm_dep]
-    add_project_arguments('-DHAVE_VAAPI=1', language: 'c')
-    message('VAAPI backends: enabled (Intel/AMD GPU-accelerated)')
-else
-    message('VAAPI backends: disabled (match-only stubs)')
-endif
 
 # Nvidia backend (no extra deps — CPU deswizzle)
 lib_sources += files('src/gpu_nvidia.c')
@@ -269,11 +257,6 @@ endif
 if build_helper
 helper_deps = [libdrm_dep, seccomp_dep, libcap_dep]
 helper_c_args = ['-DHAVE_SECCOMP=1', '-DHAVE_LIBCAP=1']
-
-if have_hdr_metadata
-    helper_c_args += '-DHAVE_HDR_METADATA=1'
-endif
-
 # Exploit-mitigation hardening for the privileged (CAP_SYS_ADMIN) helper.
 helper_c_args += '-fstack-protector-strong'
 # _FORTIFY_SOURCE needs an optimized build; at -O0 — and in 'plain' mode, where

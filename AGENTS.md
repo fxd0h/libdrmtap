@@ -398,7 +398,6 @@ libdrmtap/
 │   ├── gpu_intel.c        ← Intel i915/xe tiling modifiers (CCS/X/Y-tiled)
 │   ├── gpu_amd.c          ← AMD amdgpu tiling (RX560 here, RX Vega 64 by a tester)
 │   ├── gpu_nvidia.c       ← Nvidia: linear passthrough, block-linear -> -ENOTSUP (no CPU decoder)
-│   ├── gpu_generic.c      ← Generic/VM linear backend (virtio-gpu, simple VMs)
 │   ├── privilege_helper.c ← Helper spawn + SCM_RIGHTS / DMA-BUF passing
 │   ├── layers.h           ← A frame as a list of KMS planes + the packet codec (pure, header-only,
 │   │                        shared with the helper)
