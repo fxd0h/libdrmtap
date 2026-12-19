@@ -2706,6 +2706,11 @@ static int gpu_auto_process(drmtap_ctx *ctx, void *data, size_t data_size,
 #endif
             return -ENOTSUP;
         }
+        if (ret == 0 && format_min_bpp(frame->format) != 4) {
+            drmtap_set_error(ctx, "CPU deswizzle copies 4-byte pixels and format 0x%08x has "
+                             "8: a tiled one needs the EGL detile", frame->format);
+            return -ENOTSUP;
+        }
         if (ret == 0) {
             frame->data = out;
             drmtap_debug_log(ctx, "auto-process: CPU deswizzled to linear");
@@ -3594,6 +3599,10 @@ static uint32_t format_min_bpp(uint32_t fourcc) {
     case DRMTAP_FMT_AR48:
     case DRMTAP_FMT_XB48:
     case DRMTAP_FMT_AB48:
+    case DRMTAP_FMT_XR4H:
+    case DRMTAP_FMT_AR4H:
+    case DRMTAP_FMT_XB4H:
+    case DRMTAP_FMT_AB4H:
         return 8;
     default:
         return 4;

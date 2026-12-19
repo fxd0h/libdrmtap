@@ -22,6 +22,13 @@ could not reach 0.5.0 - so the shared line only actually holds from 0.5.1.
   helper, which is always `stride * height` bytes; for a tiled scanout the helper sends it
   only when it cannot export a dma-buf.
 
+### Fixed: a tiled 16 bits per channel scanout on the CPU path
+
+- The CPU detile copies 4-byte pixels, so an X or Y-tiled `XR48` or `XR4H` scanout (and the
+  other orders) that EGL could not detile came back as a valid frame with the wrong pixels. It
+  now fails with `-ENOTSUP`. Linear ones are converted on the CPU as before.
+- A descriptor in an `XR4H` order whose stride is smaller than `width * 8` is now refused.
+
 ## [0.6.5] - 2026-12-18
 The 8-bit orders other than `XRGB8888`/`ARGB8888` now come out of `drmtap_grab_mapped()` as
 `XRGB8888`, like the 10-bit, 16-bit and FP16 scanouts already did.

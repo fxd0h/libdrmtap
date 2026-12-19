@@ -540,6 +540,40 @@ static void test_tiled_partial_last_row(drmtap_ctx *ctx) {
     }
 }
 
+/* The CPU detile copies 4-byte pixels, so a tiled 16 bits per channel scanout is refused. */
+static void test_tiled_64bpp_refused(drmtap_ctx *ctx) {
+    static const uint32_t formats[] = {0x38345258u /* XR48 */, 0x48345258u /* XR4H */};
+    const uint32_t w = 960, h = 64, stride = 7680;
+    const char *driver = drmtap_gpu_driver(ctx);
+    printf("test_tiled_64bpp_refused:\n");
+    if (!driver || strcmp(driver, "i915") != 0) {
+        printf("  SKIP: not an i915 device\n");
+        return;
+    }
+    uint8_t *src = calloc(h, stride);
+    int fd = src ? make_pixel_dmabuf(src, (size_t)stride * h) : -1;
+    free(src);
+    if (fd < 0) {
+        printf("  SKIP: no udmabuf / dma-buf source\n");
+        return;
+    }
+    for (int i = 0; i < 2; i++) {
+        drmtap_dmabuf_desc desc;
+        drmtap_frame_info frame;
+        memset(&desc, 0, sizeof(desc));
+        desc.dma_buf_fd = fd;
+        desc.width = w;
+        desc.height = h;
+        desc.format = formats[i];
+        desc.modifier = 0x0100000000000001ULL; /* X */
+        desc.num_planes = 1;
+        desc.pitches[0] = stride;
+        check(drmtap_convert_dmabuf(ctx, &desc, &frame) == -ENOTSUP,
+              i ? "tiled XR4H refused" : "tiled XR48 refused");
+    }
+    close(fd);
+}
+
 int main(void) {
     printf("test_convert: split-capture convert API\n");
 
@@ -577,6 +611,7 @@ int main(void) {
 
     /* Re-run the HDR convert check with EGL enabled (when available) so both
      * the CPU tone-map and the EGL shader u_sdr_white upload are covered. */
+    test_tiled_64bpp_refused(ctx);
     unsetenv("DRMTAP_NO_EGL");
     printf("(again with EGL allowed)\n");
     test_hdr_pq_xr30(ctx);
