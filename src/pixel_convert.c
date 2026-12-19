@@ -146,6 +146,27 @@ static int deswizzle_intel_y_tiled(const void *src, void *dst,
     return 0;
 }
 
+size_t drmtap_plane_bytes(uint64_t modifier, uint32_t stride, uint32_t height) {
+    size_t tile_w = 1, tile_h = 1;
+    if ((modifier >> 56) == DRM_FORMAT_MOD_VENDOR_INTEL) {
+        switch (modifier & 0xFF) {   /* the layouts drmtap_deswizzle() decodes */
+        case 0x01:                   /* X */
+            tile_w = INTEL_X_TILE_WIDTH;
+            tile_h = INTEL_X_TILE_HEIGHT;
+            break;
+        case 0x02:                   /* Y */
+        case 0x03:                   /* Yf */
+            tile_w = INTEL_Y_TILE_WIDTH;
+            tile_h = INTEL_Y_TILE_HEIGHT;
+            break;
+        default:
+            break;
+        }
+    }
+    return (stride + tile_w - 1) / tile_w * tile_w *
+           ((height + tile_h - 1) / tile_h * tile_h);
+}
+
 /* Nvidia block-linear has no CPU deswizzle: drmtap_deswizzle() answers -ENOTSUP
  * for that vendor and the EGL path detiles it. An earlier decoder here never ran
  * (it tested vendor byte 0x10, not DRM_FORMAT_MOD_VENDOR_NVIDIA) and was removed;

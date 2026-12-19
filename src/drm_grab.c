@@ -69,7 +69,7 @@ _Static_assert(sizeof(drmtap_packet) == DRMTAP_PACKET_MAX_BYTES + 8 + DRMTAP_PAC
                "drmtap_packet is caller-owned and frozen: never grow it");
 
 /* Forward declaration */
-static int gpu_auto_process(drmtap_ctx *ctx, void *data,
+static int gpu_auto_process(drmtap_ctx *ctx, void *data, size_t data_size,
                             drmtap_frame_info *frame, int force_egl);
 
 /* Close a GEM handle returned by drmModeGetFB2 on the ctx's DRM fd. Each
@@ -1240,7 +1240,9 @@ static int validate_layer_fds(drmtap_ctx *ctx, const drmtap_layer_set *s) {
             if (rows == 0) {
                 rows = 1;
             }
-            uint64_t need = (uint64_t)l->offsets[p] + (uint64_t)l->pitches[p] * rows;
+            uint64_t need = (uint64_t)l->offsets[p] +
+                            (p == 0 ? drmtap_plane_bytes(l->modifier, l->pitches[p], rows)
+                                    : (uint64_t)l->pitches[p] * rows);
             if (l->fd_index[p] >= s->nfds || need > (uint64_t)size[l->fd_index[p]]) {
                 drmtap_set_error(ctx, "layers: layer %u plane %u exceeds its dma-buf "
                                  "(need %llu bytes)", i, p, (unsigned long long)need);
@@ -2022,7 +2024,8 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
              * frame and point at the plane, after checking that it fits in the
              * dma-buf, so a short buffer fails instead of faulting on read. */
             const size_t plane_off = ctx->fb2_offsets[0];
-            size_t mmap_size = plane_off + (size_t)frame->stride * frame->height;
+            size_t mmap_size = plane_off + drmtap_plane_bytes(frame->modifier, frame->stride,
+                                                              frame->height);
             void *mapped = MAP_FAILED;
             off_t dmabuf_bytes = lseek(dmabuf_fd, 0, SEEK_END);
             if (dmabuf_bytes < 0 || (uint64_t)mmap_size <= (uint64_t)dmabuf_bytes) {
@@ -2055,7 +2058,8 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
                     dmabuf_fd, mmap_size);
 
                 if (do_mmap) {
-                    pret = gpu_auto_process(ctx, frame->data, frame, is_virgl);
+                    pret = gpu_auto_process(ctx, frame->data, mmap_size - plane_off,
+                                            frame, is_virgl);
                 }
             } else {
                 /* mmap failed — still have the fd for EGL zero-copy */
@@ -2070,7 +2074,7 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
                     "for EGL zero-copy", dmabuf_fd);
 
                 if (do_mmap) {
-                    pret = gpu_auto_process(ctx, NULL, frame, is_virgl);
+                    pret = gpu_auto_process(ctx, NULL, 0, frame, is_virgl);
                     /* A linear scanout with no EGL returns 0 with no pixels:
                      * report the missing mapping, as the direct path does. */
                     if (pret == 0 && !frame->data) {
@@ -2120,7 +2124,7 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
         frame->_priv = priv;
 
         if (do_mmap) {
-            int pr = gpu_auto_process(ctx, pixel_buf, frame, 0);
+            int pr = gpu_auto_process(ctx, pixel_buf, hresult.wire.data_size, frame, 0);
             if (pr != 0) {
                 /* Propagate a processing failure (e.g. an unconvertible CCS
                  * scanout that returned -ENOTSUP) instead of handing back the
@@ -2175,7 +2179,9 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
 
     /* Step 6: mmap if requested (mapped path) */
     if (do_mmap) {
-        size_t size = (size_t)fb2->pitches[0] * fb2->height;
+        size_t size = drmtap_plane_bytes((fb2->flags & DRM_MODE_FB_MODIFIERS)
+                                         ? fb2->modifier : DRM_FORMAT_MOD_INVALID,
+                                     fb2->pitches[0], fb2->height);
         void *mapped = MAP_FAILED;
         void *map_base = MAP_FAILED;  /* for munmap: page-aligned */
         size_t map_len = 0;
@@ -2241,7 +2247,7 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
                 "mmap failed (%zu bytes: %s), trying EGL detile via DMA-BUF fd",
                 size, strerror(mmap_errno));
             frame->data = NULL;
-            int rc = gpu_auto_process(ctx, NULL, frame, 0);
+            int rc = gpu_auto_process(ctx, NULL, 0, frame, 0);
             if (!frame->data) {
                 /* No pixels: this grab failed. Return an error so the caller can
                  * fall back (e.g. to PipeWire) instead of receiving a black
@@ -2279,7 +2285,7 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
                 frame->modifier = DRM_FORMAT_MOD_LINEAR;
                 frame->dma_buf_fd = -1;
             }
-            int pr = gpu_auto_process(ctx, mapped, frame, 0);
+            int pr = gpu_auto_process(ctx, mapped, size, frame, 0);
             if (gtt_linear) {
                 /* The pixels are linear; the modifier stays LINEAR on success. */
                 if (pr != 0) {
@@ -2464,7 +2470,8 @@ static int reject_unconverted_linear(drmtap_ctx *ctx, const drmtap_frame_info *f
                      drmtap_fourcc_str(frame->format, (char[11]){0}));
     return -ENOTSUP;
 }
-static int gpu_auto_process(drmtap_ctx *ctx, void *data,
+/* data_size: bytes readable at data (0 when data is NULL). */
+static int gpu_auto_process(drmtap_ctx *ctx, void *data, size_t data_size,
                             drmtap_frame_info *frame, int force_egl) {
     /* force_egl is set for a virgl scanout: the DMA-BUF holds host-rendered
      * pixels that a CPU mmap reads back black, so we must go down the EGL path
@@ -2634,10 +2641,18 @@ static int gpu_auto_process(drmtap_ctx *ctx, void *data,
         drmtap_gpu_amd_match(driver)) {
         drmtap_debug_log(ctx, "auto-process: %s CPU deswizzle (mod=0x%lx)",
                          driver, (unsigned long)modifier);
+        size_t need = drmtap_plane_bytes(modifier, frame->stride, frame->height);
+        if (data && data_size < need) {
+            /* The helper's pixel payload is stride * height. drmtap_deswizzle()
+             * would zero-fill the rest and report a valid frame. */
+            drmtap_set_error(ctx, "CPU deswizzle of modifier 0x%lx needs %zu bytes and "
+                             "this source has %zu", (unsigned long)modifier, need, data_size);
+            return -ENOTSUP;
+        }
         int ret = drmtap_deswizzle(data, out,
                                    frame->width, frame->height,
                                    frame->stride, frame->stride, modifier,
-                                   (size_t)frame->stride * frame->height);
+                                   data_size);
         if (ret == -EINVAL) {
             drmtap_set_error(ctx,
                 "CPU deswizzle copies 4-byte pixels, and a %u-pixel row does not fit "
@@ -3208,7 +3223,8 @@ static int drmtap_grab_mapped_fast_impl(drmtap_ctx *ctx, drmtap_frame_info *fram
                  * detiled here too (no-op for a linear one). Without this the
                  * unchanged-fb fast path returns raw tiled pixels. Propagate a
                  * processing failure instead of returning unprocessed pixels. */
-                int pr = gpu_auto_process(ctx, frame->data, frame, 0);
+                int pr = gpu_auto_process(ctx, frame->data, ctx->fast_slots[i].mmap_size,
+                                          frame, 0);
                 if (pr != 0) {
                     return pr;
                 }
@@ -3267,7 +3283,8 @@ static int drmtap_grab_mapped_fast_impl(drmtap_ctx *ctx, drmtap_frame_info *fram
         /* Auto-deswizzle tiled framebuffers + format convert. Propagate a
          * processing failure instead of returning unprocessed pixels as success
          * (the unchanged-fb branch above already does this). */
-        int pr = gpu_auto_process(ctx, frame->data, frame, 0);
+        int pr = gpu_auto_process(ctx, frame->data, ctx->fast_slots[slot].mmap_size,
+                                  frame, 0);
         if (pr != 0) {
             return pr;
         }
@@ -3366,7 +3383,9 @@ static int drmtap_grab_mapped_fast_impl(drmtap_ctx *ctx, drmtap_frame_info *fram
     }
 
     /* mmap */
-    size_t size = (size_t)fb2->pitches[0] * fb2->height;
+    size_t size = drmtap_plane_bytes((fb2->flags & DRM_MODE_FB_MODIFIERS)
+                                         ? fb2->modifier : DRM_FORMAT_MOD_INVALID,
+                                     fb2->pitches[0], fb2->height);
     void *mapped = MAP_FAILED;
     void *map_base = MAP_FAILED;  /* for munmap: page-aligned */
     size_t map_len = 0;
@@ -3435,7 +3454,7 @@ static int drmtap_grab_mapped_fast_impl(drmtap_ctx *ctx, drmtap_frame_info *fram
                                   ? fb2->modifier : DRM_FORMAT_MOD_INVALID;
             frame->fb_id = fb_id;
             frame->_priv = NULL;
-            int pr = gpu_auto_process(ctx, NULL, frame, 0);
+            int pr = gpu_auto_process(ctx, NULL, 0, frame, 0);
             /* A LINEAR-modifier scanout takes gpu_auto_process's linear early-return,
              * which leaves frame->data NULL when it was called with data==NULL (no CPU
              * mapping): that path assumes the caller already pointed frame->data at the
@@ -3505,7 +3524,7 @@ static int drmtap_grab_mapped_fast_impl(drmtap_ctx *ctx, drmtap_frame_info *fram
      * framebuffer width beside it for anything that describes the BUFFER rather than
      * the visible image (a virtio transfer box covers the buffer being made coherent,
      * not the visible sub-region of it). The mmap size below deliberately stays on
-     * fb2->pitches[0] * fb2->height: the mapping is of the whole padded framebuffer. */
+     * drmtap_plane_bytes(): the mapping is of the whole padded framebuffer. */
     ctx->fast_slots[slot].fb_width = fb2->width;
     ctx->fast_slots[slot].width =
         drmtap_scanout_width(ctx, fb2->width, fb2_effective_modifier(fb2));
@@ -3547,7 +3566,7 @@ static int drmtap_grab_mapped_fast_impl(drmtap_ctx *ctx, drmtap_frame_info *fram
 
     /* Auto-deswizzle tiled framebuffers + format convert. Propagate a processing
      * failure instead of returning unprocessed pixels as success. */
-    int mpr = gpu_auto_process(ctx, frame->data, frame, 0);
+    int mpr = gpu_auto_process(ctx, frame->data, size, frame, 0);
     if (mpr != 0) {
         return mpr;
     }
@@ -3665,10 +3684,10 @@ static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc 
      *   1. Require a genuine DMA-BUF -- immutable in size, so it cannot be shrunk
      *      between check and use (a memfd/regular file could, faulting the reader).
      *      dmabuf_sync returns ENOTTY on a non-dma-buf; sync_end closes the probe.
-     *   2. Bound offsets[0] + pitches[0]*height against the real fd size; fail
+     *   2. Bound offsets[0] + drmtap_plane_bytes() against the real fd size; fail
      *      CLOSED when the size cannot be determined. */
     if (desc->dma_buf_fd >= 0) {
-        size_t need = (size_t)desc->pitches[0] * desc->height;
+        size_t need = drmtap_plane_bytes(desc->modifier, desc->pitches[0], desc->height);
         if (dmabuf_sync_start(desc->dma_buf_fd) != 0) {
             drmtap_set_error(ctx, "convert: fd is not a dma-buf");
             return -EINVAL;
@@ -3741,7 +3760,7 @@ static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc 
                          "dma-buf fd was supplied", desc->fb_id);
         return -EINVAL;
     }
-    size_t map_size = (size_t)desc->pitches[0] * desc->height;
+    size_t map_size = drmtap_plane_bytes(desc->modifier, desc->pitches[0], desc->height);
     /* The descriptor and its fd cross an IPC boundary and are UNTRUSTED. Two
      * gates before we mmap and read the pixels:
      *
@@ -3854,7 +3873,7 @@ static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc 
     if (gtt_base) {
         frame->modifier = DRM_FORMAT_MOD_LINEAR;   /* the fence already detiled it */
     }
-    ret = gpu_auto_process(ctx, mapped, frame, 0);
+    ret = gpu_auto_process(ctx, mapped, map_size, frame, 0);
     if (!gtt_base || ret != 0) {
         frame->modifier = real_mod;   /* a GTT read is linear, and the output says so */
     }
