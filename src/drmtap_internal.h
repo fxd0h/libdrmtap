@@ -405,8 +405,8 @@ int drmtap_cursor_needs_helper(int fb2_ok, int err, int had_handle);
 
 /* Bytes a CPU reader needs for a plane of this layout: Intel X/Y tiles are stored whole,
  * so a height that is not a tile multiple takes more than stride * height. Every other
- * layout answers stride * height. */
-size_t drmtap_plane_bytes(uint64_t modifier, uint32_t stride, uint32_t height);
+ * layout answers stride * height. 64-bit, so a hostile pitch cannot wrap it. */
+uint64_t drmtap_plane_bytes(uint64_t modifier, uint32_t stride, uint32_t height);
 
 /* Intel i915/xe: driver match and the GTT read of a swizzled buffer (gpu_intel.c) */
 int drmtap_gpu_intel_match(const char *driver);

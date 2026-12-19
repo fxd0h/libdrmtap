@@ -2028,7 +2028,9 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
                                                               frame->height);
             void *mapped = MAP_FAILED;
             off_t dmabuf_bytes = lseek(dmabuf_fd, 0, SEEK_END);
-            if (dmabuf_bytes < 0 || (uint64_t)mmap_size <= (uint64_t)dmabuf_bytes) {
+            const int too_short = dmabuf_bytes >= 0 &&
+                                  (uint64_t)mmap_size > (uint64_t)dmabuf_bytes;
+            if (!too_short) {
                 /* lseek may be unsupported on an exporter: let mmap decide then. */
                 mapped = mmap(NULL, mmap_size, PROT_READ, MAP_SHARED, dmabuf_fd, 0);
             } else {
@@ -2073,7 +2075,12 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
                     "helper V3: mmap failed but DMA-BUF fd=%d available "
                     "for EGL zero-copy", dmabuf_fd);
 
-                if (do_mmap) {
+                if (do_mmap && too_short && !is_virgl) {
+                    /* The GPU would sample past the buffer too. */
+                    drmtap_set_error(ctx, "helper V3: the dma-buf has %lld bytes and the "
+                                     "plane ends at %zu", (long long)dmabuf_bytes, mmap_size);
+                    pret = -EINVAL;
+                } else if (do_mmap) {
                     pret = gpu_auto_process(ctx, NULL, 0, frame, is_virgl);
                     /* A linear scanout with no EGL returns 0 with no pixels:
                      * report the missing mapping, as the direct path does. */
