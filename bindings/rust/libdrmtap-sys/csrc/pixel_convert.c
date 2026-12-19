@@ -155,7 +155,6 @@ uint64_t drmtap_plane_bytes(uint64_t modifier, uint32_t stride, uint32_t height)
             tile_h = INTEL_X_TILE_HEIGHT;
             break;
         case 0x02:                   /* Y */
-        case 0x03:                   /* Yf */
             tile_w = INTEL_Y_TILE_WIDTH;
             tile_h = INTEL_Y_TILE_HEIGHT;
             break;
@@ -326,11 +325,8 @@ static int drmtap_deswizzle_impl(const void *src, void *dst,
             }
             return deswizzle_intel_x_tiled(src, dst, width, height,
                                            src_stride, dst_stride, src_size);
-        } else if (mod_type == 0x02 || mod_type == 0x03) {
-            /* I915_FORMAT_MOD_Y_TILED (0x02)
-             * I915_FORMAT_MOD_Yf_TILED (0x03)
-             *
-             * Pure Y-tiled without compression — CPU deswizzle works. */
+        } else if (mod_type == 0x02) {
+            /* I915_FORMAT_MOD_Y_TILED, without compression */
             if (!row_fits) {
                 return -EINVAL;
             }
@@ -340,6 +336,7 @@ static int drmtap_deswizzle_impl(const void *src, void *dst,
         /* Every other Intel modifier: fail closed. Values from
          * /usr/include/libdrm/drm_fourcc.h, not from memory:
          *
+         *   0x03 Yf_TILED (4 KB tiles of 64-byte blocks, not the Y layout)
          *   0x04 Y_TILED_CCS          0x05 Yf_TILED_CCS
          *   0x06 Y_TILED_GEN12_RC_CCS 0x07 Y_TILED_GEN12_MC_CCS
          *   0x08 Y_TILED_GEN12_RC_CCS_CC
