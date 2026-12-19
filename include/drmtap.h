@@ -1163,9 +1163,12 @@ int drmtap_set_sdr_white(drmtap_ctx *ctx, uint32_t nits);
  *                   layout this decodes fails with -EINVAL, before writing
  *                   anything, on a stride narrower than width * 4
  * @param modifier   DRM format modifier (e.g., I915_FORMAT_MOD_X_TILED)
- * @param src_size   Size of the source buffer in bytes; reads are bounded by it
- *                   (a scanout whose height is not a tile multiple would
- *                   otherwise index past stride*height)
+ * @param src_size   Bytes readable at src; reads are bounded by it. Tiles are
+ *                   stored whole, so a tiled source takes src_stride rounded up
+ *                   to the tile width (512 bytes for X, 128 for Y/Yf) times
+ *                   height rounded up to the tile height (8 rows, 32 rows): with
+ *                   less, the pixels past src_size come out as zero and the call
+ *                   still returns 0
  * @return 0 on success, negative errno on error
  */
 int drmtap_deswizzle(const void *src, void *dst,

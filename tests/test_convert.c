@@ -462,6 +462,84 @@ static void test_hdr_pq_xr30(drmtap_ctx *ctx) {
     close(fd);
 }
 
+/* The CPU detile of an Intel X/Y scanout whose height is not a whole number of tiles
+ * (1080 and 900 are not): the last tile row is complete in the buffer, so every pixel
+ * has to come out, and a buffer that does not hold that row is refused. */
+static void test_tiled_partial_last_row(drmtap_ctx *ctx) {
+    static const struct {
+        const char *name;
+        uint64_t modifier;
+        uint32_t w, h, stride, tile_w, tile_h, column;
+    } cases[] = {
+        {"Y 1920x1080", 0x0100000000000002ULL, 1920, 1080, 7680, 128, 32, 16},
+        {"X 1600x900", 0x0100000000000001ULL, 1600, 900, 6656, 512, 8, 512},
+    };
+    const char *driver = drmtap_gpu_driver(ctx);
+    printf("test_tiled_partial_last_row:\n");
+    if (!driver || strcmp(driver, "i915") != 0) {
+        printf("  SKIP: not an i915 device\n");
+        return;
+    }
+    for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+        const uint32_t w = cases[c].w, h = cases[c].h, stride = cases[c].stride;
+        const uint32_t tw = cases[c].tile_w, th = cases[c].tile_h, col = cases[c].column;
+        const size_t full = (size_t)stride * ((h + th - 1) / th * th);
+        uint8_t *src = calloc(1, full);
+        if (!src) {
+            check(0, "allocation");
+            return;
+        }
+        for (uint32_t y = 0; y < h; y++) {
+            for (uint32_t x = 0; x < w; x++) {
+                uint32_t b = x * 4, px = 0xFF000000u | (y << 12) | x;
+                size_t off = ((size_t)(y / th) * (stride / tw) + b / tw) * tw * th +
+                             (size_t)(b % tw / col) * col * th + (size_t)(y % th) * col +
+                             b % col;
+                memcpy(src + off, &px, 4);
+            }
+        }
+        drmtap_dmabuf_desc desc;
+        memset(&desc, 0, sizeof(desc));
+        desc.width = w;
+        desc.height = h;
+        desc.format = FMT_XR24;
+        desc.modifier = cases[c].modifier;
+        desc.num_planes = 1;
+        desc.pitches[0] = stride;
+        desc.dma_buf_fd = make_pixel_dmabuf(src, full);
+        if (desc.dma_buf_fd < 0) {
+            printf("  SKIP: no udmabuf / dma-buf source\n");
+            free(src);
+            return;
+        }
+        drmtap_frame_info frame;
+        int ret = drmtap_convert_dmabuf(ctx, &desc, &frame);
+        uint32_t wrong = 0;
+        for (uint32_t y = 0; ret == 0 && y < h; y++) {
+            const uint32_t *row =
+                (const uint32_t *)((const uint8_t *)frame.data + (size_t)y * frame.stride);
+            for (uint32_t x = 0; x < w; x++) {
+                wrong += row[x] != (0xFF000000u | (y << 12) | x);
+            }
+        }
+        printf("  %s: ret %d, %u wrong pixels\n", cases[c].name, ret, wrong);
+        check(ret == 0 && wrong == 0, "every pixel of the partial last tile row");
+        close(desc.dma_buf_fd);
+
+        desc.dma_buf_fd = make_pixel_dmabuf(src, (size_t)stride * h);
+        if (desc.dma_buf_fd < 0) {
+            printf("  SKIP: no udmabuf / dma-buf source\n");
+            free(src);
+            return;
+        }
+        ret = drmtap_convert_dmabuf(ctx, &desc, &frame);
+        printf("  %s, short buffer: ret %d\n", cases[c].name, ret);
+        check(ret < 0, "a buffer without the whole last tile row is refused");
+        close(desc.dma_buf_fd);
+        free(src);
+    }
+}
+
 int main(void) {
     printf("test_convert: split-capture convert API\n");
 
@@ -495,12 +573,14 @@ int main(void) {
     test_padded_stride_passthrough(ctx);
     test_linear_xr30(ctx);
     test_hdr_pq_xr30(ctx);
+    test_tiled_partial_last_row(ctx);
 
     /* Re-run the HDR convert check with EGL enabled (when available) so both
      * the CPU tone-map and the EGL shader u_sdr_white upload are covered. */
     unsetenv("DRMTAP_NO_EGL");
     printf("(again with EGL allowed)\n");
     test_hdr_pq_xr30(ctx);
+    test_tiled_partial_last_row(ctx);
 
     drmtap_close(ctx);
 

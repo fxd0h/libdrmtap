@@ -6,6 +6,22 @@ the `libdrmtap` wrapper crate all share ONE version. 0.5.0 declared that move an
 did not complete it - the wrapper still shipped 0.3.4 pinned to a `-sys` range that
 could not reach 0.5.0 - so the shared line only actually holds from 0.5.1.
 
+## [Unreleased]
+
+### Fixed: black pixels in the last tile row of a CPU-detiled Intel scanout
+
+- Intel X and Y tiles are stored whole, so a scanout whose height is not a multiple of the
+  tile height (8 rows for X, 32 for Y) is larger than `stride * height`. The CPU detile mapped
+  and read only `stride * height` bytes and filled the rest with zeros: a 1920x1080 Y-tiled
+  frame came back with a 480x24 black rectangle at the bottom right, reported as valid.
+- `drmtap_grab_mapped()`, `drmtap_grab_mapped_fast()` and the CPU fallback of
+  `drmtap_convert_dmabuf()` and `drmtap_convert_packet()` now map and read the whole last tile
+  row. Frames detiled by EGL or the GTT were not affected.
+- A source that does not hold the whole last tile row now fails instead of returning a frame
+  with wrong pixels, also when EGL would import it. That includes the pixel payload of the
+  helper, which is always `stride * height` bytes; for a tiled scanout the helper sends it
+  only when it cannot export a dma-buf.
+
 ## [0.6.5] - 2026-12-18
 The 8-bit orders other than `XRGB8888`/`ARGB8888` now come out of `drmtap_grab_mapped()` as
 `XRGB8888`, like the 10-bit, 16-bit and FP16 scanouts already did.
