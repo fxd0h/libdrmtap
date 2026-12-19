@@ -226,7 +226,7 @@ and mainline added it in **Linux 5.7**. Ubuntu 20.04 (5.4) has it backported;
 ### Build
 
 Most of the hardware above depends on the EGL detile backend. The CPU path on its own still
-handles linear scanouts and the plain tilings (Intel X/Y/Yf-tiled), but a
+handles linear scanouts and the plain tilings (Intel X/Y-tiled), but a
 **compressed** scanout, or any tiled layout it has no deswizzler for, **fails
 closed**: it returns an error rather than passing the raw bytes off as linear
 pixels. Current Intel and AMD desktops scan out exactly those.

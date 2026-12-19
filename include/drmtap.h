@@ -1138,7 +1138,7 @@ int drmtap_set_sdr_white(drmtap_ctx *ctx, uint32_t nits);
 /**
  * @brief Deswizzle tiled framebuffer data to linear.
  *
- * Converts Intel X/Y/Yf-tiled pixel data to a linear row-by-row layout, and
+ * Converts Intel X/Y-tiled pixel data to a linear row-by-row layout, and
  * copies linear data (modifier 0, or DRM_FORMAT_MOD_INVALID meaning the
  * framebuffer stated no modifier) row by row.
  *
@@ -1165,7 +1165,7 @@ int drmtap_set_sdr_white(drmtap_ctx *ctx, uint32_t nits);
  * @param modifier   DRM format modifier (e.g., I915_FORMAT_MOD_X_TILED)
  * @param src_size   Bytes readable at src; reads are bounded by it. Tiles are
  *                   stored whole, so a tiled source takes src_stride rounded up
- *                   to the tile width (512 bytes for X, 128 for Y/Yf) times
+ *                   to the tile width (512 bytes for X, 128 for Y) times
  *                   height rounded up to the tile height (8 rows, 32 rows): with
  *                   less, the pixels past src_size come out as zero and the call
  *                   still returns 0

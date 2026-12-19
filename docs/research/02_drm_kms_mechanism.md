@@ -110,7 +110,7 @@ directly, and everything tiled/compressed (Intel X/Y + CCS, AMD, Nvidia block-li
 the GPU-universal **EGL** detile path. No per-vendor VAAPI pipeline is required (see Key Findings #1).
 
 The "Solution" column above is what the ecosystem does, not what this library does. libdrmtap's CPU
-path decodes **only** Intel X/Y/Yf-tiled; every other modifier returns `-ENOTSUP` and requires EGL.
+path decodes **only** Intel X/Y-tiled; every other modifier returns `-ENOTSUP` and requires EGL.
 Do not implement a row of that table from this page — the Nvidia one was implemented once and the
 result never ran, because it tested vendor byte `0x10` and the vendor is `0x03` (fixed in 0.5.3).
 

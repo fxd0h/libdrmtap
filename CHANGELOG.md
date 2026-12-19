@@ -29,6 +29,12 @@ could not reach 0.5.0 - so the shared line only actually holds from 0.5.1.
   now fails with `-ENOTSUP`. Linear ones are converted on the CPU as before.
 - A descriptor in an `XR4H` order whose stride is smaller than `width * 8` is now refused.
 
+### Fixed: Intel Yf-tiled was decoded on the CPU as Y-tiled
+
+- The two layouts differ inside the tile, so the CPU detile and `drmtap_deswizzle()` returned
+  wrong pixels for Yf and reported success. They now answer `-ENOTSUP`, like for every other
+  layout they cannot decode. EGL still detiles it where the driver can.
+
 ## [0.6.5] - 2026-12-18
 The 8-bit orders other than `XRGB8888`/`ARGB8888` now come out of `drmtap_grab_mapped()` as
 `XRGB8888`, like the 10-bit, 16-bit and FP16 scanouts already did.

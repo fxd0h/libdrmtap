@@ -134,15 +134,15 @@ static void test_deswizzle_fails_closed_on_undecodable_layouts(void) {
     /* Decodable: linear, the unstated layout, and the plain tilings. */
     TEST_ASSERT(drmtap_deswizzle(src, dst, w, h, stride, stride, 0, size) == 0);
     TEST_ASSERT(drmtap_deswizzle(src, dst, w, h, stride, stride, MOD_INVALID, size) == 0);
-    for (uint64_t v = 0x01; v <= 0x03; v++) {
+    for (uint64_t v = 0x01; v <= 0x02; v++) {
         TEST_ASSERT(drmtap_deswizzle(src, dst, w, h, stride, stride,
                                      MOD_INTEL(v), size) == 0);
     }
 
-    /* Not decodable: 0x04..0x08 are the Y-tiled CCS variants, 0x09 is 4_TILED,
+    /* Not decodable: 0x03 is Yf, 0x04..0x08 are the Y-tiled CCS variants, 0x09 is 4_TILED,
      * and 0x0a..0x11 are the Tile4 CCS families (DG2, MTL, LNL, BMG). Every one
-     * of these except 0x05..0x08 used to return 0 with garbage in dst. */
-    for (uint64_t v = 0x04; v <= 0x11; v++) {
+     * of these except 0x05..0x08 once returned 0 with garbage in dst. */
+    for (uint64_t v = 0x03; v <= 0x11; v++) {
         int ret = drmtap_deswizzle(src, dst, w, h, stride, stride,
                                    MOD_INTEL(v), size);
         if (ret != -ENOTSUP) {
