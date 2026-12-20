@@ -473,10 +473,22 @@ static void test_gtt_wanted_order(void) {
     }
     printf("  PASS: GTT decision asks GET_TILING first, EGL only for a swizzled buffer\n");
 }
+/* The kernel accepts a linear framebuffer whose last row has no padding. */
+static void test_plane_gpu_bytes(void) {
+    const uint64_t linear = (uint64_t)8192 * 63 + 3840;
+
+    TEST_ASSERT(drmtap_plane_gpu_bytes(DRM_FORMAT_MOD_LINEAR, 3840, 8192, 64) == linear);
+    TEST_ASSERT(drmtap_plane_gpu_bytes(DRM_FORMAT_MOD_INVALID, 3840, 8192, 64) == linear);
+    TEST_ASSERT(drmtap_plane_gpu_bytes(I915_FORMAT_MOD_Y_TILED, 7680, 7680, 1080) ==
+                (uint64_t)7680 * 1088);
+    printf("  PASS: the GPU size of a linear plane ends at its last visible pixel\n");
+}
+
 int main(void) {
     printf("Running deswizzle/conversion tests...\n");
     test_deswizzle_null_safety();
     test_gtt_wanted_order();
+    test_plane_gpu_bytes();
     test_deswizzle_linear();
     test_deswizzle_intel_x_tiled_roundtrip();
     test_deswizzle_nvidia_x_tiled_roundtrip();

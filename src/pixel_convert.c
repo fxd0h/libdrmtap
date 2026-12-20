@@ -166,6 +166,15 @@ uint64_t drmtap_plane_bytes(uint64_t modifier, uint32_t stride, uint32_t height)
            ((height + tile_h - 1) / tile_h * tile_h);
 }
 
+uint64_t drmtap_plane_gpu_bytes(uint64_t modifier, uint64_t row_bytes, uint32_t stride,
+                                uint32_t height) {
+    if ((modifier == DRM_FORMAT_MOD_LINEAR || modifier == DRM_FORMAT_MOD_INVALID) &&
+        height > 0) {
+        return (uint64_t)stride * (height - 1) + row_bytes;
+    }
+    return drmtap_plane_bytes(modifier, stride, height);
+}
+
 /* Nvidia block-linear has no CPU deswizzle: drmtap_deswizzle() answers -ENOTSUP
  * for that vendor and the EGL path detiles it. An earlier decoder here never ran
  * (it tested vendor byte 0x10, not DRM_FORMAT_MOD_VENDOR_NVIDIA) and was removed;
