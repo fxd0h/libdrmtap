@@ -2075,10 +2075,14 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
                     "helper V3: mmap failed but DMA-BUF fd=%d available "
                     "for EGL zero-copy", dmabuf_fd);
 
-                if (do_mmap && too_short && !is_virgl) {
+                const uint64_t gpu_end = plane_off + drmtap_plane_gpu_bytes(
+                    frame->modifier, (uint64_t)frame->width * format_min_bpp(frame->format),
+                    frame->stride, frame->height);
+                if (do_mmap && too_short && !is_virgl && gpu_end > (uint64_t)dmabuf_bytes) {
                     /* The GPU would sample past the buffer too. */
                     drmtap_set_error(ctx, "helper V3: the dma-buf has %lld bytes and the "
-                                     "plane ends at %zu", (long long)dmabuf_bytes, mmap_size);
+                                     "plane ends at %llu", (long long)dmabuf_bytes,
+                                     (unsigned long long)gpu_end);
                     pret = -EINVAL;
                 } else if (do_mmap) {
                     pret = gpu_auto_process(ctx, NULL, 0, frame, is_virgl);

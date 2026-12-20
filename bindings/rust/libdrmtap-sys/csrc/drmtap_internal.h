@@ -408,6 +408,12 @@ int drmtap_cursor_needs_helper(int fb2_ok, int err, int had_handle);
  * layout answers stride * height. 64-bit, so a hostile pitch cannot wrap it. */
 uint64_t drmtap_plane_bytes(uint64_t modifier, uint32_t stride, uint32_t height);
 
+/* Bytes the GPU needs for the same plane. The kernel accepts a linear framebuffer whose
+ * last row has no padding, and one without a modifier may be linear, so both end at the
+ * last visible pixel. row_bytes is width * bytes per pixel. */
+uint64_t drmtap_plane_gpu_bytes(uint64_t modifier, uint64_t row_bytes, uint32_t stride,
+                                uint32_t height);
+
 /* Intel i915/xe: driver match and the GTT read of a swizzled buffer (gpu_intel.c) */
 int drmtap_gpu_intel_match(const char *driver);
 int drmtap_intel_gtt_map_if_swizzled(drmtap_ctx *ctx, int drm_fd, uint32_t handle,
