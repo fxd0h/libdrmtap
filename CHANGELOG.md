@@ -37,9 +37,12 @@ could not reach 0.5.0 - so the shared line only actually holds from 0.5.1.
 
 ### Fixed: a small output buffer hid that the CPU cannot read a tiled scanout
 
-- With a buffer from `drmtap_set_output_buffer()` smaller than `stride * height`, a layout the
-  CPU cannot decode (Tile4, CCS, Yf) failed with `-ENOSPC`, and a bigger buffer then failed
-  with `-ENOTSUP`. It now answers `-ENOTSUP` the first time.
+- When EGL could not detile a layout that the CPU cannot decode (Tile4, CCS, Yf), a buffer from
+  `drmtap_set_output_buffer()` smaller than `stride * height` gave `-ENOSPC`, and a bigger one
+  then gave `-ENOTSUP`. It now gives `-ENOTSUP` the first time.
+- In `drmtap_convert_dmabuf()` and `drmtap_convert_packet()`, the `-ENOSPC` for a buffer too
+  small for the EGL detile now names the size EGL needs, `width * height * 4`, and not the
+  larger one of the CPU path.
 
 ## [0.6.5] - 2026-12-18
 The 8-bit orders other than `XRGB8888`/`ARGB8888` now come out of `drmtap_grab_mapped()` as
