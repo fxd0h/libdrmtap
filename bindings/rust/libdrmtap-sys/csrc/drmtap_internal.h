@@ -403,6 +403,9 @@ int drmtap_helper_get_cursor(drmtap_ctx *ctx, drmtap_cursor_info *cursor);
 int drmtap_cursor_needs_helper(int fb2_ok, int err, int had_handle);
 
 
+/* 1 if drmtap_deswizzle() decodes this layout, 0 if it answers -ENOTSUP. */
+int drmtap_cpu_decodes(uint64_t modifier);
+
 /* Bytes a CPU reader needs for a plane of this layout: Intel X/Y tiles are stored whole,
  * so a height that is not a tile multiple takes more than stride * height. Every other
  * layout answers stride * height. 64-bit, so a hostile pitch cannot wrap it. */

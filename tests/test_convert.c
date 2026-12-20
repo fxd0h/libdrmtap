@@ -597,6 +597,40 @@ static void test_tiled_64bpp_refused(drmtap_ctx *ctx) {
     close(fd);
 }
 
+/* A layout the CPU cannot read is refused as such, whatever the output buffer. */
+static void test_undecodable_before_output_size(drmtap_ctx *ctx) {
+    static const uint8_t mods[] = {0x03 /* Yf */, 0x04 /* Y CCS */, 0x09 /* Tile4 */};
+    const uint32_t w = 960, h = 64, stride = 3840;
+    const size_t full = (size_t)stride * h;
+
+    printf("test_undecodable_before_output_size:\n");
+    uint8_t *buf = calloc(1, full);
+    int fd = buf ? make_pixel_dmabuf(buf, full) : -1;
+    if (fd < 0) {
+        printf("  SKIP: no udmabuf / dma-buf source\n");
+        free(buf);
+        return;
+    }
+    for (size_t i = 0; i < sizeof(mods); i++) {
+        drmtap_dmabuf_desc desc;
+        drmtap_frame_info frame;
+        memset(&desc, 0, sizeof(desc));
+        desc.dma_buf_fd = fd;
+        desc.width = w;
+        desc.height = h;
+        desc.format = FMT_XR24;
+        desc.modifier = 0x0100000000000000ULL | mods[i];
+        desc.num_planes = 1;
+        desc.pitches[0] = stride;
+        check(drmtap_set_output_buffer(ctx, buf, full - 4) == 0 &&
+              drmtap_convert_dmabuf(ctx, &desc, &frame) == -ENOTSUP,
+              "unsupported layout refused as -ENOTSUP with a short output buffer");
+    }
+    drmtap_set_output_buffer(ctx, NULL, 0);
+    close(fd);
+    free(buf);
+}
+
 int main(void) {
     printf("test_convert: split-capture convert API\n");
 
@@ -635,6 +669,7 @@ int main(void) {
     /* Re-run the HDR convert check with EGL enabled (when available) so both
      * the CPU tone-map and the EGL shader u_sdr_white upload are covered. */
     test_tiled_64bpp_refused(ctx);
+    test_undecodable_before_output_size(ctx);
     unsetenv("DRMTAP_NO_EGL");
     printf("(again with EGL allowed)\n");
     test_hdr_pq_xr30(ctx);
