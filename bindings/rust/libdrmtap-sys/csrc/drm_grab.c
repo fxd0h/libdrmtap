@@ -2635,6 +2635,23 @@ static int gpu_auto_process(drmtap_ctx *ctx, void *data, size_t data_size,
     }
 
     /* --- CPU deswizzle for classic tiling --- */
+    const char *driver = ctx->driver_name;
+    const int known_driver = drmtap_gpu_intel_match(driver) ||
+                             drmtap_gpu_nvidia_match(driver) ||
+                             drmtap_gpu_amd_match(driver);
+    /* A layout the CPU cannot read needs no buffer: the size error of a small one
+     * would hide the -ENOTSUP below. */
+    const int decodes = known_driver && drmtap_cpu_decodes(modifier);
+    if (decodes) {
+        size_t need = drmtap_plane_bytes(modifier, frame->stride, frame->height);
+        if (data && data_size < need) {
+            /* The helper's pixel payload is stride * height. drmtap_deswizzle()
+             * would zero-fill the rest and report a valid frame. */
+            drmtap_set_error(ctx, "CPU deswizzle of modifier 0x%lx needs %zu bytes and "
+                             "this source has %zu", (unsigned long)modifier, need, data_size);
+            return -ENOTSUP;
+        }
+    }
     /* Resolve the destination HERE and not before the EGL attempt above. The CPU
      * deswizzle keeps the SOURCE stride, so it needs stride*height bytes, which on a
      * padded scanout is MORE than the width*height*4 the EGL detile produces (a
@@ -2645,7 +2662,7 @@ static int gpu_auto_process(drmtap_ctx *ctx, void *data, size_t data_size,
      * (validate_fb_size), so this multiply cannot overflow. */
     size_t size = (size_t)frame->stride * frame->height;
     void *out = NULL;
-    int bres = drmtap_ensure_out(ctx, size, &out);
+    int bres = decodes ? drmtap_ensure_out(ctx, size, &out) : 0;
     if (bres != 0) {
         if (bres == -EFBIG) {
             drmtap_set_error(ctx,
@@ -2654,21 +2671,11 @@ static int gpu_auto_process(drmtap_ctx *ctx, void *data, size_t data_size,
         }
         return bres;
     }
-    const char *driver = ctx->driver_name;
-    if (drmtap_gpu_intel_match(driver) ||
-        drmtap_gpu_nvidia_match(driver) ||
-        drmtap_gpu_amd_match(driver)) {
+    if (known_driver) {
         drmtap_debug_log(ctx, "auto-process: %s CPU deswizzle (mod=0x%lx)",
                          driver, (unsigned long)modifier);
-        size_t need = drmtap_plane_bytes(modifier, frame->stride, frame->height);
-        if (data && data_size < need) {
-            /* The helper's pixel payload is stride * height. drmtap_deswizzle()
-             * would zero-fill the rest and report a valid frame. */
-            drmtap_set_error(ctx, "CPU deswizzle of modifier 0x%lx needs %zu bytes and "
-                             "this source has %zu", (unsigned long)modifier, need, data_size);
-            return -ENOTSUP;
-        }
-        int ret = drmtap_deswizzle(data, out,
+        int ret = !decodes ? -ENOTSUP :
+                  drmtap_deswizzle(data, out,
                                    frame->width, frame->height,
                                    frame->stride, frame->stride, modifier,
                                    data_size);

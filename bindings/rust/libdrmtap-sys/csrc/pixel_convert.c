@@ -146,6 +146,12 @@ static int deswizzle_intel_y_tiled(const void *src, void *dst,
     return 0;
 }
 
+int drmtap_cpu_decodes(uint64_t modifier) {
+    return modifier == DRM_FORMAT_MOD_LINEAR || modifier == DRM_FORMAT_MOD_INVALID ||
+           ((modifier >> 56) == DRM_FORMAT_MOD_VENDOR_INTEL &&
+            ((modifier & 0xFF) == 0x01 /* X */ || (modifier & 0xFF) == 0x02 /* Y */));
+}
+
 uint64_t drmtap_plane_bytes(uint64_t modifier, uint32_t stride, uint32_t height) {
     uint64_t tile_w = 1, tile_h = 1;
     if ((modifier >> 56) == DRM_FORMAT_MOD_VENDOR_INTEL) {

@@ -484,11 +484,26 @@ static void test_plane_gpu_bytes(void) {
     printf("  PASS: the GPU size of a linear plane ends at its last visible pixel\n");
 }
 
+/* drmtap_cpu_decodes() has to agree with what drmtap_deswizzle() decodes. */
+static void test_cpu_decodes_matches_deswizzle(void) {
+    enum { W = 64, H = 64, S = W * 4 };
+    static uint8_t src[S * H], dst[S * H];
+    const uint64_t other[] = {DRM_FORMAT_MOD_LINEAR, DRM_FORMAT_MOD_INVALID,
+                              0x0200000004801a01ULL /* AMD */, 0x0300000000000010ULL /* Nvidia */};
+    for (uint64_t v = 0; v < 0x12 + 4; v++) {
+        const uint64_t mod = v < 0x12 ? (0x0100000000000000ULL | v) : other[v - 0x12];
+        int ret = drmtap_deswizzle(src, dst, W, H, S, S, mod, sizeof(src));
+        TEST_ASSERT(drmtap_cpu_decodes(mod) == (ret != -ENOTSUP));
+    }
+    printf("  PASS: the list of CPU-decodable layouts matches the decoder\n");
+}
+
 int main(void) {
     printf("Running deswizzle/conversion tests...\n");
     test_deswizzle_null_safety();
     test_gtt_wanted_order();
     test_plane_gpu_bytes();
+    test_cpu_decodes_matches_deswizzle();
     test_deswizzle_linear();
     test_deswizzle_intel_x_tiled_roundtrip();
     test_deswizzle_nvidia_x_tiled_roundtrip();
