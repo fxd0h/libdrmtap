@@ -3778,6 +3778,11 @@ static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc 
             frame->modifier = DRM_FORMAT_MOD_LINEAR;
             return 0;
         }
+        /* The caller's buffer is too small, as in gpu_auto_process(): the CPU path
+         * needs at least as much and would answer something else. */
+        if (ret == -ENOSPC) {
+            return ret;
+        }
         drmtap_debug_log(ctx, "convert: EGL path failed (%d), CPU fallback",
                          ret);
     }

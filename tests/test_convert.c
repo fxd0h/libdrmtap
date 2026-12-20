@@ -597,11 +597,12 @@ static void test_tiled_64bpp_refused(drmtap_ctx *ctx) {
     close(fd);
 }
 
-/* A layout the CPU cannot read is refused as such, whatever the output buffer. */
+/* A layout nobody can read is -ENOTSUP whatever the output buffer, and a buffer too
+ * small for one that EGL reads is still -ENOSPC. */
 static void test_undecodable_before_output_size(drmtap_ctx *ctx) {
     static const uint8_t mods[] = {0x03 /* Yf */, 0x04 /* Y CCS */, 0x09 /* Tile4 */};
-    const uint32_t w = 960, h = 64, stride = 3840;
-    const size_t full = (size_t)stride * h;
+    const uint32_t w = 960, h = 64, stride = 4096;
+    const size_t full = (size_t)stride * h, packed = (size_t)w * h * 4;
 
     printf("test_undecodable_before_output_size:\n");
     uint8_t *buf = calloc(1, full);
@@ -622,9 +623,19 @@ static void test_undecodable_before_output_size(drmtap_ctx *ctx) {
         desc.modifier = 0x0100000000000000ULL | mods[i];
         desc.num_planes = 1;
         desc.pitches[0] = stride;
-        check(drmtap_set_output_buffer(ctx, buf, full - 4) == 0 &&
-              drmtap_convert_dmabuf(ctx, &desc, &frame) == -ENOTSUP,
-              "unsupported layout refused as -ENOTSUP with a short output buffer");
+        drmtap_set_output_buffer(ctx, NULL, 0);
+        int own = drmtap_convert_dmabuf(ctx, &desc, &frame);
+        /* Enough for EGL, less than stride * height. */
+        drmtap_set_output_buffer(ctx, buf, packed);
+        int tight = drmtap_convert_dmabuf(ctx, &desc, &frame);
+        drmtap_set_output_buffer(ctx, buf, packed - 4);
+        int small = drmtap_convert_dmabuf(ctx, &desc, &frame);
+        printf("  modifier 0x%02x: own %d, width*height*4 %d, 4 bytes less %d\n",
+               mods[i], own, tight, small);
+        check(own == 0 || own == -ENOTSUP, "detiled by EGL, or not supported");
+        check(tight == own, "a buffer of width*height*4 does not change the answer");
+        check(small == (own == 0 ? -ENOSPC : -ENOTSUP),
+              "a smaller one is -ENOSPC only if the layout can be read");
     }
     drmtap_set_output_buffer(ctx, NULL, 0);
     close(fd);
@@ -674,6 +685,7 @@ int main(void) {
     printf("(again with EGL allowed)\n");
     test_hdr_pq_xr30(ctx);
     test_tiled_partial_last_row(ctx);
+    test_undecodable_before_output_size(ctx);
 
     drmtap_close(ctx);
 
