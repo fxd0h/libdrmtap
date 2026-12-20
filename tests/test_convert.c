@@ -570,6 +570,29 @@ static void test_tiled_64bpp_refused(drmtap_ctx *ctx) {
         desc.pitches[0] = stride;
         check(drmtap_convert_dmabuf(ctx, &desc, &frame) == -ENOTSUP,
               i ? "tiled XR4H refused" : "tiled XR48 refused");
+
+        /* A caller buffer, first sized for 8-bit output and then for the source
+         * stride: the same error both times, and nothing written. */
+        size_t full = (size_t)stride * h;
+        uint8_t *out = malloc(full);
+        if (!out) {
+            check(0, "output buffer allocated");
+            break;
+        }
+        memset(out, 0xAA, full);
+        check(drmtap_set_output_buffer(ctx, out, (size_t)w * h * 4) == 0 &&
+              drmtap_convert_dmabuf(ctx, &desc, &frame) == -ENOTSUP,
+              "refused with an 8-bit sized output buffer");
+        check(drmtap_set_output_buffer(ctx, out, full) == 0 &&
+              drmtap_convert_dmabuf(ctx, &desc, &frame) == -ENOTSUP,
+              "refused with a stride sized output buffer");
+        size_t touched = 0;
+        for (size_t b = 0; b < full; b++) {
+            touched += out[b] != 0xAA;
+        }
+        check(touched == 0, "output buffer not written");
+        drmtap_set_output_buffer(ctx, NULL, 0);
+        free(out);
     }
     close(fd);
 }

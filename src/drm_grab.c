@@ -2622,6 +2622,14 @@ static int gpu_auto_process(drmtap_ctx *ctx, void *data, size_t data_size,
         return red == 1 ? 0 : reject_unconverted_linear(ctx, frame);
     }
 
+    /* Before the output buffer: its size error would hide this one, and the
+     * deswizzle would write wrong pixels into it. */
+    if (format_min_bpp(frame->format) != 4) {
+        drmtap_set_error(ctx, "CPU deswizzle copies 4-byte pixels and format 0x%08x has "
+                         "8: a tiled one needs the EGL detile", frame->format);
+        return -ENOTSUP;
+    }
+
     /* --- CPU deswizzle for classic tiling --- */
     /* Resolve the destination HERE and not before the EGL attempt above. The CPU
      * deswizzle keeps the SOURCE stride, so it needs stride*height bytes, which on a
@@ -2711,11 +2719,6 @@ static int gpu_auto_process(drmtap_ctx *ctx, void *data, size_t data_size,
                 "with -Degl=enabled, which fails the build instead of silently "
                 "producing this stub", (unsigned long)modifier);
 #endif
-            return -ENOTSUP;
-        }
-        if (ret == 0 && format_min_bpp(frame->format) != 4) {
-            drmtap_set_error(ctx, "CPU deswizzle copies 4-byte pixels and format 0x%08x has "
-                             "8: a tiled one needs the EGL detile", frame->format);
             return -ENOTSUP;
         }
         if (ret == 0) {
