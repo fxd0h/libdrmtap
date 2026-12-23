@@ -109,6 +109,65 @@ static uint32_t layer_plane_min_pitch(uint32_t fourcc, uint32_t p, uint32_t widt
     return v > 0xffffffffu ? 0xffffffffu : (uint32_t)v;
 }
 
+/* The size of each fd of set, which must be a DMA-BUF. */
+static int layer_fd_sizes(drmtap_ctx *ctx, const drmtap_layer_set *set, off_t *size) {
+    for (uint32_t idx = 0; idx < set->nfds; idx++) {
+        int fd = set->fds[idx];
+        if (fd < 0 || drmtap_dmabuf_sync_start(fd) != 0) {
+            drmtap_set_error(ctx, "layers: fd %u is not a dma-buf", idx);
+            return -EINVAL;
+        }
+        off_t sz = lseek(fd, 0, SEEK_END);
+        if (sz <= 0) {
+            struct stat st;
+            if (fstat(fd, &st) == 0) {
+                sz = st.st_size;
+            }
+        }
+        drmtap_dmabuf_sync_end(fd);
+        if (sz <= 0) {
+            drmtap_set_error(ctx, "layers: the size of dma-buf %u is unknown", idx);
+            return -EINVAL;
+        }
+        size[idx] = sz;
+    }
+    return 0;
+}
+
+/* Layer idx of set against the sizes of its fds: strides and the extent of each plane. */
+static int validate_layer(drmtap_ctx *ctx, const drmtap_layer_set *set, uint32_t idx,
+                          const off_t *size) {
+    const drmtap_layer *l = &set->layers[idx];
+    if ((uint64_t)l->fb_width * drmtap_layer_min_bpp(l->format) > l->pitches[0]) {
+        drmtap_set_error(ctx, "layers: layer %u stride %u too small for width %u "
+                         "(fourcc %s)", idx, l->pitches[0], l->fb_width,
+                         drmtap_fourcc_str(l->format, (char[11]){0}));
+        return -EINVAL;
+    }
+    for (uint32_t p = 0; p < l->num_planes && p < 4; p++) {
+        if (p > 0 && l->pitches[p] < layer_plane_min_pitch(l->format, p, l->fb_width)) {
+            drmtap_set_error(ctx, "layers: layer %u plane %u stride %u too small for "
+                             "width %u (fourcc %s)", idx, p, l->pitches[p], l->fb_width,
+                             drmtap_fourcc_str(l->format, (char[11]){0}));
+            return -EINVAL;
+        }
+        uint32_t rows = (p == 0) ? l->fb_height
+                                 : layer_plane_rows(l->format, p, l->fb_height);
+        if (rows == 0) {
+            rows = 1;
+        }
+        uint64_t need = (uint64_t)l->offsets[p] +
+                        (p == 0 ? drmtap_plane_bytes(l->modifier, l->pitches[p], rows)
+                                : (uint64_t)l->pitches[p] * rows);
+        if (l->fd_index[p] >= set->nfds || need > (uint64_t)size[l->fd_index[p]]) {
+            drmtap_set_error(ctx, "layers: layer %u plane %u exceeds its dma-buf "
+                             "(need %llu bytes)", idx, p, (unsigned long long)need);
+            return -EINVAL;
+        }
+    }
+    return 0;
+}
+
 /* The fds of a set that crossed a process boundary (a packet, or the helper's
  * reply). Each must be a genuine DMA-BUF -- immutable in size, so the bound cannot
  * be raced by a peer that shrinks it -- and large enough for every plane that
@@ -122,54 +181,44 @@ int drmtap_validate_layer_fds(drmtap_ctx *ctx, const drmtap_layer_set *s) {
         drmtap_set_error(ctx, "layers: %u fds", s->nfds);
         return -EINVAL;
     }
-    for (uint32_t i = 0; i < s->nfds; i++) {
-        int fd = s->fds[i];
-        if (fd < 0 || drmtap_dmabuf_sync_start(fd) != 0) {
-            drmtap_set_error(ctx, "layers: fd %u is not a dma-buf", i);
-            return -EINVAL;
-        }
-        off_t sz = lseek(fd, 0, SEEK_END);
-        if (sz <= 0) {
-            struct stat st;
-            if (fstat(fd, &st) == 0) {
-                sz = st.st_size;
-            }
-        }
-        drmtap_dmabuf_sync_end(fd);
-        if (sz <= 0) {
-            drmtap_set_error(ctx, "layers: the size of dma-buf %u is unknown", i);
-            return -EINVAL;
-        }
-        size[i] = sz;
+    int ret = layer_fd_sizes(ctx, s, size);
+    if (ret != 0) {
+        return ret;
     }
     for (uint32_t i = 0; i < s->count; i++) {
-        const drmtap_layer *l = &s->layers[i];
-        if ((uint64_t)l->fb_width * drmtap_layer_min_bpp(l->format) > l->pitches[0]) {
-            drmtap_set_error(ctx, "layers: layer %u stride %u too small for width %u "
-                             "(fourcc %s)", i, l->pitches[0], l->fb_width,
-                             drmtap_fourcc_str(l->format, (char[11]){0}));
+        ret = validate_layer(ctx, s, i, size);
+        if (ret != 0) {
+            return ret;
+        }
+    }
+    return 0;
+}
+
+/* Whether the CPU can compose every layer of set, and the bytes to map from each fd
+ * (need[] starts zeroed). -ENOTSUP when a layer needs the GPU. */
+static int cpu_compose_plan(drmtap_ctx *ctx, const drmtap_layer_set *set, size_t *need) {
+    int invalid_is_linear = !drmtap_gpu_egl_available(ctx);
+    for (uint32_t idx = 0; idx < set->count; idx++) {
+        const drmtap_layer *l = &set->layers[idx];
+        if (!drmtap_compose_cpu_supported(l, invalid_is_linear)) {
+            drmtap_set_error(ctx, "layer %u (fourcc %s, modifier 0x%llx, rotation 0x%x) "
+                             "needs the GPU to compose and the EGL backend is unavailable "
+                             "or failed", idx, drmtap_fourcc_str(l->format, (char[11]){0}),
+                             (unsigned long long)l->modifier, l->rotation);
+            return -ENOTSUP;
+        }
+    }
+    for (uint32_t idx = 0; idx < set->count; idx++) {
+        const drmtap_layer *l = &set->layers[idx];
+        /* The CPU compose reads rows as 32-bit words. */
+        if ((l->offsets[0] | l->pitches[0]) & 3u) {
+            drmtap_set_error(ctx, "layers: layer %u offset %u or pitch %u is not "
+                             "4-byte aligned", idx, l->offsets[0], l->pitches[0]);
             return -EINVAL;
         }
-        for (uint32_t p = 0; p < l->num_planes && p < 4; p++) {
-            if (p > 0 && l->pitches[p] < layer_plane_min_pitch(l->format, p, l->fb_width)) {
-                drmtap_set_error(ctx, "layers: layer %u plane %u stride %u too small for "
-                                 "width %u (fourcc %s)", i, p, l->pitches[p], l->fb_width,
-                                 drmtap_fourcc_str(l->format, (char[11]){0}));
-                return -EINVAL;
-            }
-            uint32_t rows = (p == 0) ? l->fb_height
-                                     : layer_plane_rows(l->format, p, l->fb_height);
-            if (rows == 0) {
-                rows = 1;
-            }
-            uint64_t need = (uint64_t)l->offsets[p] +
-                            (p == 0 ? drmtap_plane_bytes(l->modifier, l->pitches[p], rows)
-                                    : (uint64_t)l->pitches[p] * rows);
-            if (l->fd_index[p] >= s->nfds || need > (uint64_t)size[l->fd_index[p]]) {
-                drmtap_set_error(ctx, "layers: layer %u plane %u exceeds its dma-buf "
-                                 "(need %llu bytes)", i, p, (unsigned long long)need);
-                return -EINVAL;
-            }
+        size_t n = (size_t)l->offsets[0] + (size_t)l->pitches[0] * l->fb_height;
+        if (n > need[l->fd_index[0]]) {
+            need[l->fd_index[0]] = n;
         }
     }
     return 0;
@@ -178,37 +227,16 @@ int drmtap_validate_layer_fds(drmtap_ctx *ctx, const drmtap_layer_set *s) {
 /* CPU composition of linear RGB layers: map each fd once (read-only, inside a
  * DMA-BUF sync), compose, unmap. -ENOTSUP when a layer needs the GPU. */
 static int compose_layers_cpu(drmtap_ctx *ctx, const drmtap_layer_set *s, void **out_data) {
-    int invalid_is_linear = !drmtap_gpu_egl_available(ctx);
-    for (uint32_t i = 0; i < s->count; i++) {
-        const drmtap_layer *l = &s->layers[i];
-        if (!drmtap_compose_cpu_supported(l, invalid_is_linear)) {
-            drmtap_set_error(ctx, "layer %u (fourcc %s, modifier 0x%llx, rotation 0x%x) "
-                             "needs the GPU to compose and the EGL backend is unavailable "
-                             "or failed", i, drmtap_fourcc_str(l->format, (char[11]){0}),
-                             (unsigned long long)l->modifier, l->rotation);
-            return -ENOTSUP;
-        }
-    }
     size_t need[DRMTAP_LAYERS_MAX_FDS] = {0};
+    int ret = cpu_compose_plan(ctx, s, need);
+    if (ret != 0) {
+        return ret;
+    }
     void *map[DRMTAP_LAYERS_MAX_FDS];
     int synced[DRMTAP_LAYERS_MAX_FDS] = {0};
     for (uint32_t i = 0; i < DRMTAP_LAYERS_MAX_FDS; i++) {
         map[i] = MAP_FAILED;
     }
-    for (uint32_t i = 0; i < s->count; i++) {
-        const drmtap_layer *l = &s->layers[i];
-        /* The CPU compose reads rows as 32-bit words. */
-        if ((l->offsets[0] | l->pitches[0]) & 3u) {
-            drmtap_set_error(ctx, "layers: layer %u offset %u or pitch %u is not "
-                             "4-byte aligned", i, l->offsets[0], l->pitches[0]);
-            return -EINVAL;
-        }
-        size_t n = (size_t)l->offsets[0] + (size_t)l->pitches[0] * l->fb_height;
-        if (n > need[l->fd_index[0]]) {
-            need[l->fd_index[0]] = n;
-        }
-    }
-    int ret = 0;
     const uint8_t *bases[DRMTAP_MAX_LAYERS];
     for (uint32_t f = 0; f < s->nfds && f < DRMTAP_LAYERS_MAX_FDS; f++) {
         if (need[f] == 0) {

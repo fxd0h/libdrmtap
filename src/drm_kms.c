@@ -231,6 +231,30 @@ uint32_t drmtap_select_first_active_crtc(drmtap_ctx *ctx) {
     return chosen;
 }
 
+/* 1 when the "type" property of the plane says PRIMARY. A property that cannot
+ * be read counts as not primary. */
+static int plane_is_primary(int drm_fd, uint32_t plane_id) {
+    int is_primary = 0;
+    drmModeObjectProperties *props =
+        drmModeObjectGetProperties(drm_fd, plane_id, DRM_MODE_OBJECT_PLANE);
+    if (!props) {
+        return 0;
+    }
+    for (uint32_t p = 0; p < props->count_props; p++) {
+        drmModePropertyRes *prop = drmModeGetProperty(drm_fd, props->props[p]);
+        if (!prop) {
+            continue;
+        }
+        if (strcmp(prop->name, "type") == 0 &&
+            props->prop_values[p] == DRM_PLANE_TYPE_PRIMARY) {
+            is_primary = 1;
+        }
+        drmModeFreeProperty(prop);
+    }
+    drmModeFreeObjectProperties(props);
+    return is_primary;
+}
+
 // Find the primary plane attached to the target CRTC
 // Returns the plane_id or 0 on failure
 uint32_t drmtap_find_primary_plane(drmtap_ctx *ctx) {
@@ -273,23 +297,7 @@ uint32_t drmtap_find_primary_plane(drmtap_ctx *ctx) {
         /* Check if it has an active framebuffer (it should if bound, but let's be safe) */
         if (plane->fb_id != 0) {
             /* Check plane type to prefer PRIMARY */
-            drmModeObjectProperties *props = drmModeObjectGetProperties(
-                ctx->drm_fd, plane->plane_id, DRM_MODE_OBJECT_PLANE);
-
-            if (props) {
-                for (uint32_t p = 0; p < props->count_props; p++) {
-                    drmModePropertyRes *prop = drmModeGetProperty(
-                        ctx->drm_fd, props->props[p]);
-                    if (prop) {
-                        if (strcmp(prop->name, "type") == 0 &&
-                            props->prop_values[p] == DRM_PLANE_TYPE_PRIMARY) {
-                            is_primary = 1;
-                        }
-                        drmModeFreeProperty(prop);
-                    }
-                }
-                drmModeFreeObjectProperties(props);
-            }
+            is_primary = plane_is_primary(ctx->drm_fd, plane->plane_id);
 
             if (is_primary || result == 0) {
                 result = plane->plane_id;
@@ -358,6 +366,51 @@ int drmtap_plane_rotation(drmtap_ctx *ctx, uint32_t *rotation) {
     unsigned mark = drmtap_error_mark(ctx);
     return drmtap_error_ensure(ctx, mark, drmtap_plane_rotation_impl(ctx, rotation), "drmtap_plane_rotation");
 }
+/* The value of the "rotation" property in props, the plane property set of
+ * ctx->rot_prop_plane_id. Looks the property up by name the first time and by its
+ * remembered id after that, updating ctx->rot_prop_state. Returns 1 when found;
+ * *read_failed is set when a property could not be read. */
+static int rotation_prop_value(drmtap_ctx *ctx, const drmModeObjectProperties *props,
+                               uint64_t *value, int *read_failed) {
+    int found = 0;
+    if (ctx->rot_prop_state == 0) {
+        /* First look at this plane: find the property by name and remember its id. */
+        for (uint32_t i = 0; i < props->count_props && !found; i++) {
+            drmModePropertyRes *p = drmModeGetProperty(ctx->drm_fd, props->props[i]);
+            if (!p) {
+                /* Unreadable, so "absent" cannot be concluded: keep the lookup pending. */
+                *read_failed = errno ? errno : EIO;
+                continue;
+            }
+            if (strcmp(p->name, "rotation") == 0) {
+                ctx->rot_prop_id = props->props[i];
+                *value = props->prop_values[i];
+                found = 1;
+            }
+            drmModeFreeProperty(p);
+        }
+        if (found) {
+            ctx->rot_prop_state = 1;
+        } else if (!*read_failed) {
+            ctx->rot_prop_state = -1;
+        }
+    } else {
+        for (uint32_t i = 0; i < props->count_props; i++) {
+            if (props->props[i] == ctx->rot_prop_id) {
+                *value = props->prop_values[i];
+                found = 1;
+                break;
+            }
+        }
+        if (!found) {
+            /* The property set changed under us: look it up by name next time. */
+            ctx->rot_prop_state = 0;
+            ctx->rot_prop_id = 0;
+        }
+    }
+    return found;
+}
+
 static int drmtap_plane_rotation_impl(drmtap_ctx *ctx, uint32_t *rotation) {
     if (!ctx || !rotation) {
         return -EINVAL;
@@ -400,44 +453,9 @@ static int drmtap_plane_rotation_impl(drmtap_ctx *ctx, uint32_t *rotation) {
         drmtap_set_error(ctx, "plane %u properties: %s", plane_id, strerror(err));
         return -err;
     }
-    int found = 0;
     int read_failed = 0;
     uint64_t value = 0;
-    if (ctx->rot_prop_state == 0) {
-        /* First look at this plane: find the property by name and remember its id. */
-        for (uint32_t i = 0; i < props->count_props && !found; i++) {
-            drmModePropertyRes *p = drmModeGetProperty(ctx->drm_fd, props->props[i]);
-            if (!p) {
-                /* Unreadable, so "absent" cannot be concluded: keep the lookup pending. */
-                read_failed = errno ? errno : EIO;
-                continue;
-            }
-            if (strcmp(p->name, "rotation") == 0) {
-                ctx->rot_prop_id = props->props[i];
-                value = props->prop_values[i];
-                found = 1;
-            }
-            drmModeFreeProperty(p);
-        }
-        if (found) {
-            ctx->rot_prop_state = 1;
-        } else if (!read_failed) {
-            ctx->rot_prop_state = -1;
-        }
-    } else {
-        for (uint32_t i = 0; i < props->count_props; i++) {
-            if (props->props[i] == ctx->rot_prop_id) {
-                value = props->prop_values[i];
-                found = 1;
-                break;
-            }
-        }
-        if (!found) {
-            /* The property set changed under us: look it up by name next time. */
-            ctx->rot_prop_state = 0;
-            ctx->rot_prop_id = 0;
-        }
-    }
+    int found = rotation_prop_value(ctx, props, &value, &read_failed);
     drmModeFreeObjectProperties(props);
     if (found) {
         *rotation = (uint32_t)value;
