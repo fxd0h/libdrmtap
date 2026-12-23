@@ -19,6 +19,8 @@ fn main() {
             csrc.join("drmtap.c"),
             csrc.join("drm_enumerate.c"),
             csrc.join("drm_grab.c"),
+            csrc.join("drm_kms.c"),
+            csrc.join("drm_layers.c"),
             csrc.join("privilege_helper.c"),
             csrc.join("pixel_convert.c"),
             csrc.join("cursor.c"),

@@ -78,6 +78,8 @@ lib_sources = files(
     'src/drmtap.c',
     'src/drm_enumerate.c',
     'src/drm_grab.c',
+    'src/drm_kms.c',
+    'src/drm_layers.c',
     'src/pixel_convert.c',
 )
 

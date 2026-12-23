@@ -22,6 +22,9 @@ pairs="
 src/drmtap.c:drmtap.c
 src/drm_enumerate.c:drm_enumerate.c
 src/drm_grab.c:drm_grab.c
+src/drm_kms.c:drm_kms.c
+src/drm_layers.c:drm_layers.c
+src/drm_grab_parts.h:drm_grab_parts.h
 src/privilege_helper.c:privilege_helper.c
 src/pixel_convert.c:pixel_convert.c
 src/cursor.c:cursor.c

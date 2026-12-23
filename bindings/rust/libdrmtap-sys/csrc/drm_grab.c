@@ -60,6 +60,7 @@
 #include "drmtap_internal.h"
 #include "layers_kms.h"
 #include <drm_fourcc.h>
+#include "drm_grab_parts.h"
 
 _Static_assert(DRMTAP_PACKET_MAX_BYTES >= DRMTAP_PKT_MAX_LEN,
                "a full packet must fit drmtap_packet.bytes");
@@ -76,7 +77,7 @@ static int gpu_auto_process(drmtap_ctx *ctx, void *data, size_t data_size,
  * drmModeGetFB2 mints a fresh handle the caller must close (it is a separate
  * kernel BO reference from the prime fd); not closing it leaks a handle on
  * every grab. No-op for handle 0 (helper path) or a NULL ctx. */
-static void drmtap_gem_close(drmtap_ctx *ctx, uint32_t handle) {
+void drmtap_gem_close(drmtap_ctx *ctx, uint32_t handle) {
     if (!ctx || handle == 0) {
         return;
     }
@@ -131,190 +132,10 @@ typedef struct {
                                live in a ctx-owned buffer */
     size_t mapped_size;     /* size of mapped region */
     uint32_t gem_handle;    /* GEM handle (needs close) */
-    int sync_started;       /* 1 if dmabuf_sync_start succeeded — release issues
+    int sync_started;       /* 1 if drmtap_dmabuf_sync_start succeeded — release issues
                                the matching SYNC_END only then (no END w/o START) */
 } frame_priv_t;
 
-/* ========================================================================= */
-/* Plane discovery                                                           */
-/* ========================================================================= */
-
-/* Read the HDR transfer + peak luminance from the connector driving `crtc_id`
- * into ctx->cur_hdr_eotf / cur_hdr_max_nits, for the direct (no-helper) capture
- * path. Mirrors read_hdr_metadata in the helper. Best-effort: any failure leaves
- * it SDR (0), so a non-HDR display just means no tone-mapping. */
-/* Resolve the CRTC bound to a connector via the atomic CRTC_ID property; the
- * legacy encoder link (drmModeGetEncoder(conn->encoder_id)->crtc_id) reads 0 for
- * an atomically-bound connector under atomic KMS (Wayland), so an HDR display never
- * matched its CRTC and never got tone-mapped. Returns 0 if unbound/unavailable. */
-static uint32_t connector_crtc_atomic(int drm_fd, uint32_t connector_id) {
-    drmModeObjectProperties *props =
-        drmModeObjectGetProperties(drm_fd, connector_id, DRM_MODE_OBJECT_CONNECTOR);
-    if (!props) {
-        return 0;
-    }
-    uint32_t crtc = 0;
-    for (uint32_t i = 0; i < props->count_props; i++) {
-        drmModePropertyRes *p = drmModeGetProperty(drm_fd, props->props[i]);
-        if (!p) {
-            continue;
-        }
-        if (strcmp(p->name, "CRTC_ID") == 0) {
-            crtc = (uint32_t)props->prop_values[i];
-            drmModeFreeProperty(p);
-            break;
-        }
-        drmModeFreeProperty(p);
-    }
-    drmModeFreeObjectProperties(props);
-    return crtc;
-}
-
-/* Read CRTC GAMMA_LUT blob when the connector advertises PQ HDR (and both
- * DEGAMMA_LUT and CTM are unset). Property ids are cached per CRTC in
- * ctx->crtc_color_cache; the blob itself is read fresh to avoid stale reuse. */
-static void read_crtc_gamma_lut(drmtap_ctx *ctx, uint32_t crtc_id) {
-    ctx->cur_has_gamma_lut = 0;
-    if (crtc_id == 0 || ctx->cur_hdr_eotf != DRMTAP_EOTF_PQ) {
-        return;
-    }
-    int degamma_or_ctm = 0;
-    if (drmtap_kms_read_crtc_gamma_lut(ctx->drm_fd, &ctx->crtc_color_cache, crtc_id,
-                                       ctx->cur_gamma_lut, &degamma_or_ctm)) {
-        ctx->cur_has_gamma_lut = 1;
-    } else if (degamma_or_ctm && !ctx->logged_crtc_color_pipeline) {
-        ctx->logged_crtc_color_pipeline = 1;
-        drmtap_debug_log(ctx, "direct: CRTC %u has DEGAMMA_LUT or CTM set; skipping "
-                         "GAMMA_LUT pre-PQ correction (said once per context)", crtc_id);
-    }
-}
-
-/* Find the connected connector bound to crtc_id and the ids of its CRTC_ID and
- * HDR_OUTPUT_METADATA properties. Fills the hdr_conn_* cache; 0 when none. */
-static uint32_t find_hdr_connector(drmtap_ctx *ctx, uint32_t crtc_id) {
-    ctx->hdr_conn_id = 0;
-    drmModeRes *res = drmModeGetResources(ctx->drm_fd);
-    if (!res) {
-        return 0;
-    }
-    uint32_t conn_id = 0;
-    for (int i = 0; i < res->count_connectors && conn_id == 0; i++) {
-        drmModeConnector *conn =
-            drmModeGetConnectorCurrent(ctx->drm_fd, res->connectors[i]);
-        if (!conn) {
-            continue;
-        }
-        if (conn->connection == DRM_MODE_CONNECTED &&
-            connector_crtc_atomic(ctx->drm_fd, conn->connector_id) == crtc_id) {
-            conn_id = conn->connector_id;
-        }
-        drmModeFreeConnector(conn);
-    }
-    drmModeFreeResources(res);
-    if (conn_id == 0) {
-        return 0;
-    }
-    drmModeObjectProperties *props = drmModeObjectGetProperties(
-        ctx->drm_fd, conn_id, DRM_MODE_OBJECT_CONNECTOR);
-    if (!props) {
-        return 0;
-    }
-    uint32_t crtc_prop = 0, hdr_prop = 0;
-    int incomplete = 0;
-    for (uint32_t p = 0; p < props->count_props; p++) {
-        drmModePropertyRes *prop = drmModeGetProperty(ctx->drm_fd, props->props[p]);
-        if (!prop) {
-            incomplete = 1;   /* it may have been HDR_OUTPUT_METADATA */
-            continue;
-        }
-        if (strcmp(prop->name, "CRTC_ID") == 0) {
-            crtc_prop = prop->prop_id;
-        } else if (strcmp(prop->name, "HDR_OUTPUT_METADATA") == 0) {
-            hdr_prop = prop->prop_id;
-        }
-        drmModeFreeProperty(prop);
-    }
-    drmModeFreeObjectProperties(props);
-    /* Cache only a complete scan, so a failed lookup is retried next frame
-     * instead of fixing the connector as one without HDR metadata. */
-    if (crtc_prop == 0 || incomplete) {
-        return 0;
-    }
-    ctx->hdr_conn_id = conn_id;
-    ctx->hdr_conn_crtc = crtc_id;
-    ctx->hdr_conn_crtc_prop = crtc_prop;
-    ctx->hdr_conn_hdr_prop = hdr_prop;
-    return conn_id;
-}
-/* The HDR_OUTPUT_METADATA blob id of the connector cached for crtc_id, from one
- * OBJ_GETPROPERTIES, with *ok set when that connector still drives crtc_id
- * (blob 0 = SDR). Returns 0 with *ok 0 when the cache is stale. */
-static uint64_t cached_hdr_blob(drmtap_ctx *ctx, uint32_t crtc_id, int *ok) {
-    *ok = 0;
-    if (ctx->hdr_conn_id == 0 || ctx->hdr_conn_crtc != crtc_id) {
-        return 0;
-    }
-    drmModeObjectProperties *props = drmModeObjectGetProperties(
-        ctx->drm_fd, ctx->hdr_conn_id, DRM_MODE_OBJECT_CONNECTOR);
-    if (!props) {
-        return 0;
-    }
-    uint64_t crtc = 0, blob = 0;
-    for (uint32_t p = 0; p < props->count_props; p++) {
-        if (props->props[p] == ctx->hdr_conn_crtc_prop) {
-            crtc = props->prop_values[p];
-        } else if (ctx->hdr_conn_hdr_prop != 0 &&
-                   props->props[p] == ctx->hdr_conn_hdr_prop) {
-            blob = props->prop_values[p];
-        }
-    }
-    drmModeFreeObjectProperties(props);
-    if (crtc != crtc_id) {
-        return 0;
-    }
-    *ok = 1;
-    return blob;
-}
-static void read_hdr_metadata_direct(drmtap_ctx *ctx, uint32_t crtc_id) {
-    ctx->cur_hdr_eotf = 0;
-    ctx->cur_hdr_max_nits = 0;
-    ctx->cur_has_gamma_lut = 0;
-    if (crtc_id == 0) {
-        return;
-    }
-    int ok = 0;
-    uint64_t blob_id = cached_hdr_blob(ctx, crtc_id, &ok);
-    if (!ok) {
-        if (find_hdr_connector(ctx, crtc_id) == 0) {
-            return;
-        }
-        blob_id = cached_hdr_blob(ctx, crtc_id, &ok);
-        if (!ok) {
-            return;
-        }
-    }
-    if (blob_id != 0) {
-        /* Read fresh every time: the kernel reuses blob ids. */
-        drmModePropertyBlobRes *blob = drmModeGetPropertyBlob(ctx->drm_fd, (uint32_t)blob_id);
-#if HAVE_HDR_METADATA
-        if (blob && blob->data && blob->length >= sizeof(struct hdr_output_metadata)) {
-            const struct hdr_output_metadata *m = blob->data;
-            const struct hdr_metadata_infoframe *inf = &m->hdmi_metadata_type1;
-            ctx->cur_hdr_eotf = inf->eotf;
-            ctx->cur_hdr_max_nits = inf->max_cll
-                ? inf->max_cll : inf->max_display_mastering_luminance;
-        }
-#endif
-        if (blob) {
-            drmModeFreePropertyBlob(blob);
-        }
-    }
-    if (ctx->cur_hdr_eotf == DRMTAP_EOTF_PQ || ctx->cur_hdr_eotf == DRMTAP_EOTF_HLG) {
-        drmtap_debug_log(ctx, "direct: HDR scanout eotf=%u peak=%u nits",
-                         ctx->cur_hdr_eotf, ctx->cur_hdr_max_nits);
-    }
-    read_crtc_gamma_lut(ctx, crtc_id);
-}
 /* The two questions drmtap_intel_gtt_wanted asks for a mapped grab. */
 struct gtt_probe {
     drmtap_ctx *ctx;
@@ -328,296 +149,19 @@ static int gtt_probe_egl(const void *arg) {
     const struct gtt_probe *p = arg;
     return drmtap_gpu_egl_available(p->ctx);
 }
-/* A context opened with crtc_id 0 captures the first CRTC that has a mode. It is chosen
- * once and kept in ctx->crtc_id, so every later call answers for the same CRTC. */
-static uint32_t select_first_active_crtc(drmtap_ctx *ctx) {
-    drmModeRes *res = drmModeGetResources(ctx->drm_fd);
-    if (!res) {
-        return 0;
-    }
-    uint32_t chosen = 0;
-    for (int i = 0; i < res->count_crtcs && chosen == 0; i++) {
-        drmModeCrtc *crtc = drmModeGetCrtc(ctx->drm_fd, res->crtcs[i]);
-        if (!crtc) {
-            continue;
-        }
-        if (crtc->mode_valid) {
-            chosen = crtc->crtc_id;
-        }
-        drmModeFreeCrtc(crtc);
-    }
-    drmModeFreeResources(res);
-    if (chosen != 0) {
-        ctx->crtc_id = chosen;
-        drmtap_debug_log(ctx, "auto-selected CRTC %u", chosen);
-    }
-    return chosen;
-}
-
-// Find the primary plane attached to the target CRTC
-// Returns the plane_id or 0 on failure
-static uint32_t find_primary_plane(drmtap_ctx *ctx) {
-    drmModePlaneRes *planes = drmModeGetPlaneResources(ctx->drm_fd);
-    if (!planes) {
-        drmtap_debug_log(ctx, "drmModeGetPlaneResources failed: %s",
-                         strerror(errno));
-        return 0;
-    }
-
-    uint32_t target_crtc = ctx->crtc_id;
-    uint32_t result = 0;
-
-    /* If no CRTC selected, pick the first active one */
-    if (target_crtc == 0) {
-        target_crtc = select_first_active_crtc(ctx);
-    }
-
-    if (target_crtc == 0) {
-        drmtap_debug_log(ctx, "no active CRTC found");
-        drmModeFreePlaneResources(planes);
-        return 0;
-    }
-
-    /* Search for the plane currently bound to the target CRTC */
-    for (uint32_t i = 0; i < planes->count_planes; i++) {
-        drmModePlane *plane = drmModeGetPlane(ctx->drm_fd, planes->planes[i]);
-        if (!plane) {
-            continue;
-        }
-
-        /* Skip planes not bound to our target CRTC */
-        if (plane->crtc_id != target_crtc) {
-            drmModeFreePlane(plane);
-            continue;
-        }
-
-        int is_primary = 0;
-
-        /* Check if it has an active framebuffer (it should if bound, but let's be safe) */
-        if (plane->fb_id != 0) {
-            /* Check plane type to prefer PRIMARY */
-            drmModeObjectProperties *props = drmModeObjectGetProperties(
-                ctx->drm_fd, plane->plane_id, DRM_MODE_OBJECT_PLANE);
-
-            if (props) {
-                for (uint32_t p = 0; p < props->count_props; p++) {
-                    drmModePropertyRes *prop = drmModeGetProperty(
-                        ctx->drm_fd, props->props[p]);
-                    if (prop) {
-                        if (strcmp(prop->name, "type") == 0 &&
-                            props->prop_values[p] == DRM_PLANE_TYPE_PRIMARY) {
-                            is_primary = 1;
-                        }
-                        drmModeFreeProperty(prop);
-                    }
-                }
-                drmModeFreeObjectProperties(props);
-            }
-
-            if (is_primary || result == 0) {
-                result = plane->plane_id;
-                drmtap_debug_log(ctx, "find_primary_plane: matched plane=%u to crtc=%u (fb=%u, %s)",
-                                 plane->plane_id, target_crtc, plane->fb_id,
-                                 is_primary ? "PRIMARY" : "overlay");
-            }
-        }
-
-        drmModeFreePlane(plane);
-        if (result != 0 && is_primary) {
-            /* Found the primary plane for this CRTC, we are done */
-            break;
-        }
-    }
-
-    drmModeFreePlaneResources(planes);
-    return result;
-}
-
-/* The exact refresh of the captured CRTC, from its current mode. No connector probe:
- * once the CRTC is known it is one GETCRTC, so a caller can ask again to follow a
- * mode change. */
-static int drmtap_crtc_refresh_impl(drmtap_ctx *ctx, uint64_t *num, uint64_t *den);
-/* Public entry: see drmtap_error_ensure (every error return leaves a message). */
-int drmtap_crtc_refresh(drmtap_ctx *ctx, uint64_t *num, uint64_t *den) {
-    unsigned mark = drmtap_error_mark(ctx);
-    return drmtap_error_ensure(ctx, mark, drmtap_crtc_refresh_impl(ctx, num, den), "drmtap_crtc_refresh");
-}
-static int drmtap_crtc_refresh_impl(drmtap_ctx *ctx, uint64_t *num, uint64_t *den) {
-    if (!ctx || !num || !den) {
-        return -EINVAL;
-    }
-    if (ctx->is_render_only) {
-        drmtap_set_error(ctx, "crtc refresh: a render-only context has no CRTC");
-        return -ENOTSUP;
-    }
-    uint32_t crtc_id = ctx->crtc_id ? ctx->crtc_id : select_first_active_crtc(ctx);
-    if (crtc_id == 0) {
-        drmtap_set_error(ctx, "crtc refresh: no CRTC with a mode to pick");
-        return -ENOENT;
-    }
-    drmModeCrtc *crtc = drmModeGetCrtc(ctx->drm_fd, crtc_id);
-    if (!crtc) {
-        int err = errno ? errno : EIO;
-        drmtap_set_error(ctx, "crtc %u: %s", crtc_id, strerror(err));
-        return -err;
-    }
-    int rc = crtc->mode_valid ? drmtap_mode_refresh(&crtc->mode, num, den) : -ENODATA;
-    drmModeFreeCrtc(crtc);
-    if (rc != 0) {
-        drmtap_set_error(ctx, "crtc %u has no mode with timings", crtc_id);
-        return -ENODATA;
-    }
-    return 0;
-}
-
-/* The DRM "rotation" property of the plane the last grab read from. Read now,
- * so a consumer calls it right after the grab it wants to describe. The plane is
- * the one do_grab or the fast path recorded (before any grab: the one a grab would
- * use), never a fresh sweep, so the answer is for the same plane the frame came
- * from. The property id is looked up by name once per plane and reused. */
-static int drmtap_plane_rotation_impl(drmtap_ctx *ctx, uint32_t *rotation);
-/* Public entry: see drmtap_error_ensure (every error return leaves a message). */
-int drmtap_plane_rotation(drmtap_ctx *ctx, uint32_t *rotation) {
-    unsigned mark = drmtap_error_mark(ctx);
-    return drmtap_error_ensure(ctx, mark, drmtap_plane_rotation_impl(ctx, rotation), "drmtap_plane_rotation");
-}
-static int drmtap_plane_rotation_impl(drmtap_ctx *ctx, uint32_t *rotation) {
-    if (!ctx || !rotation) {
-        return -EINVAL;
-    }
-    /* A composed frame is the CRTC raster: every plane was drawn with its own
-     * rotation applied, so it is in screen orientation, like a framebuffer the
-     * compositor rotated in software. Answer ROTATE_0 for it, whichever plane it
-     * came from and on a render-only context too (convert_packet). */
-    if (ctx->last_frame_composed == DRMTAP_FRAME_ONE_LAYER) {
-        /* convert_packet converted one layer as its buffer, unrotated: the answer is
-         * that plane's rotation, which the packet carries (also on a render-only
-         * context, and where the exporter assumed a composed frame). */
-        *rotation = ctx->packet_rotation;
-        return 0;
-    }
-    if (ctx->last_frame_composed) {
-        *rotation = DRMTAP_ROT_0;
-        return 0;
-    }
-    if (ctx->is_render_only) {
-        return -ENOTSUP;
-    }
-    uint32_t plane_id = ctx->grab_plane_id ? ctx->grab_plane_id : find_primary_plane(ctx);
-    if (plane_id == 0) {
-        return -ENOENT;
-    }
-    if (plane_id != ctx->rot_prop_plane_id) {
-        /* A different plane may have a different property set: look it up again. */
-        ctx->rot_prop_plane_id = plane_id;
-        ctx->rot_prop_id = 0;
-        ctx->rot_prop_state = 0;
-    }
-    if (ctx->rot_prop_state < 0) {
-        return -ENOTSUP;
-    }
-    drmModeObjectProperties *props =
-        drmModeObjectGetProperties(ctx->drm_fd, plane_id, DRM_MODE_OBJECT_PLANE);
-    if (!props) {
-        int err = errno ? errno : EIO;
-        drmtap_set_error(ctx, "plane %u properties: %s", plane_id, strerror(err));
-        return -err;
-    }
-    int found = 0;
-    int read_failed = 0;
-    uint64_t value = 0;
-    if (ctx->rot_prop_state == 0) {
-        /* First look at this plane: find the property by name and remember its id. */
-        for (uint32_t i = 0; i < props->count_props && !found; i++) {
-            drmModePropertyRes *p = drmModeGetProperty(ctx->drm_fd, props->props[i]);
-            if (!p) {
-                /* Unreadable, so "absent" cannot be concluded: keep the lookup pending. */
-                read_failed = errno ? errno : EIO;
-                continue;
-            }
-            if (strcmp(p->name, "rotation") == 0) {
-                ctx->rot_prop_id = props->props[i];
-                value = props->prop_values[i];
-                found = 1;
-            }
-            drmModeFreeProperty(p);
-        }
-        if (found) {
-            ctx->rot_prop_state = 1;
-        } else if (!read_failed) {
-            ctx->rot_prop_state = -1;
-        }
-    } else {
-        for (uint32_t i = 0; i < props->count_props; i++) {
-            if (props->props[i] == ctx->rot_prop_id) {
-                value = props->prop_values[i];
-                found = 1;
-                break;
-            }
-        }
-        if (!found) {
-            /* The property set changed under us: look it up by name next time. */
-            ctx->rot_prop_state = 0;
-            ctx->rot_prop_id = 0;
-        }
-    }
-    drmModeFreeObjectProperties(props);
-    if (found) {
-        *rotation = (uint32_t)value;
-        return 0;
-    }
-    if (read_failed) {
-        drmtap_set_error(ctx, "plane %u property read: %s", plane_id, strerror(read_failed));
-        return -read_failed;
-    }
-    return -ENOTSUP;
-}
-
-/* The connector HDR metadata for this CRTC, so the conversion path can tone-map.
- * Used to live at the end of find_primary_plane, which made a plane LOOKUP rewrite
- * ctx->cur_hdr_eotf as a side effect. That was invisible until the scanout-width
- * decision started looking up the plane too: a pure geometry query then clobbered
- * the HDR state, and on the helper path (where these values arrive over the wire,
- * see drmtap_helper_grab) only the order of two assignments kept the wire values
- * from being replaced by a direct read that an unprivileged process cannot even
- * make. Called explicitly by the paths that want it now. */
-static void read_hdr_for_current_crtc(drmtap_ctx *ctx) {
-    read_hdr_metadata_direct(ctx, ctx->crtc_id);
-}
-
-/* The lit non-cursor planes of this context's CRTC (layers_kms.h), picking the
- * CRTC first when the context has none yet, the way find_primary_plane does.
- * Returns the lit count, 0 when nothing scans out, -ENOTSUP when the plane
- * properties are hidden (no atomic cap: the caller keeps the legacy path), or
- * another -errno. Costs one OBJ_GETPROPERTIES per plane that can drive the CRTC. */
-static int read_layers(drmtap_ctx *ctx, drmtap_layer_set *set) {
-    if (ctx->crtc_id == 0 && select_first_active_crtc(ctx) == 0) {
-        memset(set, 0, sizeof(*set));
-        return 0;
-    }
-    int n = drmtap_kms_read_layers(ctx->drm_fd, &ctx->layer_cache, ctx->crtc_id, set);
-    if (n >= 0) {
-        if ((uint32_t)n != ctx->last_layer_count) {
-            drmtap_debug_log(ctx, "crtc %u: %d lit plane%s", ctx->crtc_id, n,
-                             n == 1 ? "" : "s");
-        }
-        ctx->last_layer_count = (uint32_t)n;
-    }
-    return n;
-}
 
 /* ========================================================================= */
 /* DMA-BUF sync helpers                                                      */
 /* ========================================================================= */
 
-static int dmabuf_sync_start(int fd) {
+int drmtap_dmabuf_sync_start(int fd) {
     struct dma_buf_sync sync = {
         .flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ
     };
     return drmIoctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
 }
 
-static int dmabuf_sync_end(int fd) {
+int drmtap_dmabuf_sync_end(int fd) {
     struct dma_buf_sync sync = {
         .flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ
     };
@@ -639,7 +183,7 @@ static int dmabuf_sync_end(int fd) {
 static void fast_sync_close(drmtap_ctx *ctx) {
     for (int i = 0; i < DRMTAP_FAST_SLOTS; i++) {
         if (ctx->fast_slots[i].sync_started && ctx->fast_slots[i].prime_fd >= 0) {
-            dmabuf_sync_end(ctx->fast_slots[i].prime_fd);
+            drmtap_dmabuf_sync_end(ctx->fast_slots[i].prime_fd);
         }
         ctx->fast_slots[i].sync_started = 0;
     }
@@ -654,7 +198,7 @@ static void fast_sync_begin(drmtap_ctx *ctx, int slot) {
     fast_sync_close(ctx);
     if (ctx->fast_slots[slot].prime_fd >= 0) {
         ctx->fast_slots[slot].sync_started =
-            (dmabuf_sync_start(ctx->fast_slots[slot].prime_fd) == 0);
+            (drmtap_dmabuf_sync_start(ctx->fast_slots[slot].prime_fd) == 0);
     }
 }
 
@@ -956,7 +500,7 @@ static void read_primary_plane_rect(drmtap_ctx *ctx, drmtap_plane_rect *rect) {
         }
     }
 
-    uint32_t plane_id = find_primary_plane(ctx);
+    uint32_t plane_id = drmtap_find_primary_plane(ctx);
     if (plane_id == 0) {
         return;
     }
@@ -1111,471 +655,6 @@ static uint32_t drmtap_scanout_width(drmtap_ctx *ctx, uint32_t fb_width,
 /* Multi-plane scanout (0.6.0)                                               */
 /* ========================================================================= */
 
-/* Minimum bytes per pixel of plane 0 of a layer, for the stride-covers-width
- * bound on input that crossed a process boundary. Unlike format_min_bpp below it
- * knows the YUV and 16-bit layouts an overlay plane can carry, so it does not
- * reject a real video plane. Unknown fourccs stay at 4. */
-static uint32_t layer_min_bpp(uint32_t fourcc) {
-    switch (fourcc) {
-    case DRM_FORMAT_NV12: case DRM_FORMAT_NV21: case DRM_FORMAT_NV16:
-    case DRM_FORMAT_NV61: case DRM_FORMAT_NV24: case DRM_FORMAT_NV42:
-    case DRM_FORMAT_YUV420: case DRM_FORMAT_YVU420: case DRM_FORMAT_YUV422:
-    case DRM_FORMAT_YVU422: case DRM_FORMAT_YUV444: case DRM_FORMAT_YVU444:
-        return 1;
-    case DRM_FORMAT_RGB888: case DRM_FORMAT_BGR888:
-        return 3;
-    case DRM_FORMAT_P010: case DRM_FORMAT_P012: case DRM_FORMAT_P016:
-    case DRM_FORMAT_YUYV: case DRM_FORMAT_YVYU: case DRM_FORMAT_UYVY:
-    case DRM_FORMAT_VYUY: case DRM_FORMAT_RGB565: case DRM_FORMAT_BGR565:
-        return 2;
-    case 0x38345258u: case 0x38345241u: case 0x38344258u: case 0x38344241u: /* XR48.. */
-    case 0x48345258u: case 0x48345241u: case 0x48344258u: case 0x48344241u: /* XR4H.. */
-        return 8;
-    default:
-        return 4;
-    }
-}
-
-/* Rows of plane p of a known YUV layout of `height` rows, so a chroma plane is
- * bounded by its whole extent and not only by one row: since 0.6.0 a packet can
- * put it in an fd of its own, and the GPU import reads all of it. 0 for a layout
- * this does not know (a compression/clear-colour aux plane, whose extent is a
- * format-specific fraction): the caller then keeps the one-row bound. */
-static uint32_t layer_plane_rows(uint32_t fourcc, uint32_t p, uint32_t height) {
-    uint32_t half = (height + 1) / 2;
-    switch (fourcc) {
-    case DRM_FORMAT_NV12: case DRM_FORMAT_NV21:
-    case DRM_FORMAT_P010: case DRM_FORMAT_P012: case DRM_FORMAT_P016:
-        return p == 1 ? half : 0;
-    case DRM_FORMAT_YUV420: case DRM_FORMAT_YVU420:
-        return (p == 1 || p == 2) ? half : 0;
-    case DRM_FORMAT_NV16: case DRM_FORMAT_NV61: case DRM_FORMAT_NV24: case DRM_FORMAT_NV42:
-        return p == 1 ? height : 0;
-    case DRM_FORMAT_YUV422: case DRM_FORMAT_YVU422:
-    case DRM_FORMAT_YUV444: case DRM_FORMAT_YVU444:
-        return (p == 1 || p == 2) ? height : 0;
-    default:
-        return 0;
-    }
-}
-
-/* The narrowest row of plane p >= 1 of a known YUV layout `width` pixels wide, in
- * bytes; 1 for any other plane (a compression or clear-colour aux plane, whose
- * width is format-specific): a used plane has at least one byte per row. */
-static uint32_t layer_plane_min_pitch(uint32_t fourcc, uint32_t p, uint32_t width) {
-    uint64_t half = ((uint64_t)width + 1) / 2;
-    uint64_t v = 1;
-    switch (fourcc) {
-    case DRM_FORMAT_NV12: case DRM_FORMAT_NV21: case DRM_FORMAT_NV16: case DRM_FORMAT_NV61:
-        v = p == 1 ? half * 2 : 1;
-        break;
-    case DRM_FORMAT_NV24: case DRM_FORMAT_NV42:
-        v = p == 1 ? (uint64_t)width * 2 : 1;
-        break;
-    case DRM_FORMAT_P010: case DRM_FORMAT_P012: case DRM_FORMAT_P016:
-        v = p == 1 ? half * 4 : 1;
-        break;
-    case DRM_FORMAT_YUV420: case DRM_FORMAT_YVU420: case DRM_FORMAT_YUV422: case DRM_FORMAT_YVU422:
-        v = (p == 1 || p == 2) ? half : 1;
-        break;
-    case DRM_FORMAT_YUV444: case DRM_FORMAT_YVU444:
-        v = (p == 1 || p == 2) ? width : 1;
-        break;
-    default:
-        break;
-    }
-    return v > 0xffffffffu ? 0xffffffffu : (uint32_t)v;
-}
-
-/* The fds of a set that crossed a process boundary (a packet, or the helper's
- * reply). Each must be a genuine DMA-BUF -- immutable in size, so the bound cannot
- * be raced by a peer that shrinks it -- and large enough for every plane that
- * indexes it, each plane against the size of its OWN fd (lseek): plane 0 needs
- * offset + pitch * height, a chroma plane of a known YUV layout offset + pitch *
- * its rows, and any other auxiliary plane (CCS, clear colour) at least offset +
- * one row, the rule drmtap_convert_dmabuf applies. Runs before any import or mmap. */
-static int validate_layer_fds(drmtap_ctx *ctx, const drmtap_layer_set *s) {
-    off_t size[DRMTAP_LAYERS_MAX_FDS];
-    if (s->nfds == 0 || s->nfds > DRMTAP_LAYERS_MAX_FDS) {
-        drmtap_set_error(ctx, "layers: %u fds", s->nfds);
-        return -EINVAL;
-    }
-    for (uint32_t i = 0; i < s->nfds; i++) {
-        int fd = s->fds[i];
-        if (fd < 0 || dmabuf_sync_start(fd) != 0) {
-            drmtap_set_error(ctx, "layers: fd %u is not a dma-buf", i);
-            return -EINVAL;
-        }
-        off_t sz = lseek(fd, 0, SEEK_END);
-        if (sz <= 0) {
-            struct stat st;
-            if (fstat(fd, &st) == 0) {
-                sz = st.st_size;
-            }
-        }
-        dmabuf_sync_end(fd);
-        if (sz <= 0) {
-            drmtap_set_error(ctx, "layers: the size of dma-buf %u is unknown", i);
-            return -EINVAL;
-        }
-        size[i] = sz;
-    }
-    for (uint32_t i = 0; i < s->count; i++) {
-        const drmtap_layer *l = &s->layers[i];
-        if ((uint64_t)l->fb_width * layer_min_bpp(l->format) > l->pitches[0]) {
-            drmtap_set_error(ctx, "layers: layer %u stride %u too small for width %u "
-                             "(fourcc %s)", i, l->pitches[0], l->fb_width,
-                             drmtap_fourcc_str(l->format, (char[11]){0}));
-            return -EINVAL;
-        }
-        for (uint32_t p = 0; p < l->num_planes && p < 4; p++) {
-            if (p > 0 && l->pitches[p] < layer_plane_min_pitch(l->format, p, l->fb_width)) {
-                drmtap_set_error(ctx, "layers: layer %u plane %u stride %u too small for "
-                                 "width %u (fourcc %s)", i, p, l->pitches[p], l->fb_width,
-                                 drmtap_fourcc_str(l->format, (char[11]){0}));
-                return -EINVAL;
-            }
-            uint32_t rows = (p == 0) ? l->fb_height
-                                     : layer_plane_rows(l->format, p, l->fb_height);
-            if (rows == 0) {
-                rows = 1;
-            }
-            uint64_t need = (uint64_t)l->offsets[p] +
-                            (p == 0 ? drmtap_plane_bytes(l->modifier, l->pitches[p], rows)
-                                    : (uint64_t)l->pitches[p] * rows);
-            if (l->fd_index[p] >= s->nfds || need > (uint64_t)size[l->fd_index[p]]) {
-                drmtap_set_error(ctx, "layers: layer %u plane %u exceeds its dma-buf "
-                                 "(need %llu bytes)", i, p, (unsigned long long)need);
-                return -EINVAL;
-            }
-        }
-    }
-    return 0;
-}
-
-/* CPU composition of linear RGB layers: map each fd once (read-only, inside a
- * DMA-BUF sync), compose, unmap. -ENOTSUP when a layer needs the GPU. */
-static int compose_layers_cpu(drmtap_ctx *ctx, const drmtap_layer_set *s, void **out_data) {
-    int invalid_is_linear = !drmtap_gpu_egl_available(ctx);
-    for (uint32_t i = 0; i < s->count; i++) {
-        const drmtap_layer *l = &s->layers[i];
-        if (!drmtap_compose_cpu_supported(l, invalid_is_linear)) {
-            drmtap_set_error(ctx, "layer %u (fourcc %s, modifier 0x%llx, rotation 0x%x) "
-                             "needs the GPU to compose and the EGL backend is unavailable "
-                             "or failed", i, drmtap_fourcc_str(l->format, (char[11]){0}),
-                             (unsigned long long)l->modifier, l->rotation);
-            return -ENOTSUP;
-        }
-    }
-    size_t need[DRMTAP_LAYERS_MAX_FDS] = {0};
-    void *map[DRMTAP_LAYERS_MAX_FDS];
-    int synced[DRMTAP_LAYERS_MAX_FDS] = {0};
-    for (uint32_t i = 0; i < DRMTAP_LAYERS_MAX_FDS; i++) {
-        map[i] = MAP_FAILED;
-    }
-    for (uint32_t i = 0; i < s->count; i++) {
-        const drmtap_layer *l = &s->layers[i];
-        /* The CPU compose reads rows as 32-bit words. */
-        if ((l->offsets[0] | l->pitches[0]) & 3u) {
-            drmtap_set_error(ctx, "layers: layer %u offset %u or pitch %u is not "
-                             "4-byte aligned", i, l->offsets[0], l->pitches[0]);
-            return -EINVAL;
-        }
-        size_t n = (size_t)l->offsets[0] + (size_t)l->pitches[0] * l->fb_height;
-        if (n > need[l->fd_index[0]]) {
-            need[l->fd_index[0]] = n;
-        }
-    }
-    int ret = 0;
-    const uint8_t *bases[DRMTAP_MAX_LAYERS];
-    for (uint32_t f = 0; f < s->nfds && f < DRMTAP_LAYERS_MAX_FDS; f++) {
-        if (need[f] == 0) {
-            continue;
-        }
-        synced[f] = (dmabuf_sync_start(s->fds[f]) == 0);
-        map[f] = mmap(NULL, need[f], PROT_READ, MAP_SHARED, s->fds[f], 0);
-        if (map[f] == MAP_FAILED) {
-            ret = errno ? -errno : -EIO;
-            drmtap_set_error(ctx, "layers: mmap of %zu bytes failed: %s", need[f],
-                             strerror(-ret));
-            goto out;
-        }
-    }
-    for (uint32_t i = 0; i < s->count; i++) {
-        bases[i] = (const uint8_t *)map[s->layers[i].fd_index[0]] + s->layers[i].offsets[0];
-    }
-    void *out = NULL;
-    ret = drmtap_ensure_out(ctx, (size_t)s->crtc_w * s->crtc_h * 4u, &out);
-    if (ret != 0) {
-        goto out;
-    }
-    ret = drmtap_compose_cpu(s->layers, s->count, bases, s->crtc_w, s->crtc_h, out,
-                             s->crtc_w * 4u);
-    if (ret == 0) {
-        *out_data = out;
-        drmtap_debug_log(ctx, "cpu: composed %u layers into %ux%u", s->count, s->crtc_w,
-                         s->crtc_h);
-    }
-out:
-    for (uint32_t f = 0; f < DRMTAP_LAYERS_MAX_FDS; f++) {
-        if (map[f] != MAP_FAILED) {
-            munmap(map[f], need[f]);
-        }
-        if (synced[f]) {
-            dmabuf_sync_end(s->fds[f]);
-        }
-    }
-    return ret;
-}
-
-/* Turn a set of layers (fds attached) into one CRTC-sized XRGB8888 frame: EGL
- * first, then the CPU for layers it can read. -ENOTSUP when neither can. */
-static int compose_layers(drmtap_ctx *ctx, const drmtap_layer_set *s,
-                          drmtap_frame_info *frame) {
-    int dim = drmtap_validate_fb_dims(s->crtc_w, s->crtc_h);
-    if (dim != 0) {
-        drmtap_set_error(ctx, "layers: CRTC size %ux%u rejected", s->crtc_w, s->crtc_h);
-        return dim;
-    }
-    void *out = NULL;
-    size_t sz = 0;
-    int ret = -ENOTSUP;
-    if (drmtap_gpu_egl_available(ctx)) {
-        ret = drmtap_gpu_egl_compose(ctx, s, &out, &sz);
-        if (ret == -ENOSPC) {
-            return ret;
-        }
-        if (ret != 0) {
-            drmtap_debug_log(ctx, "compose: EGL failed (%d), trying the CPU", ret);
-        }
-    }
-    if (ret != 0) {
-        ret = compose_layers_cpu(ctx, s, &out);
-        if (ret != 0) {
-            return ret;
-        }
-    }
-    memset(frame, 0, sizeof(*frame));
-    frame->data = out;
-    frame->dma_buf_fd = -1;
-    frame->width = s->crtc_w;
-    frame->height = s->crtc_h;
-    frame->stride = s->crtc_w * 4u;
-    frame->format = DRM_FORMAT_XRGB8888;
-    frame->modifier = DRM_FORMAT_MOD_LINEAR;
-    int pi = drmtap_layers_primary(s);
-    frame->fb_id = s->layers[pi >= 0 ? pi : 0].fb_id;
-    return 0;
-}
-
-/* The layers from the helper (CMD_GRAB_LAYERS), decoded and checked like any
- * other packet that crossed a process boundary. Takes over the received fds. */
-static int helper_layers(drmtap_ctx *ctx, drmtap_layer_set *s) {
-    uint8_t buf[DRMTAP_PKT_MAX_LEN];
-    size_t len = 0;
-    int fds[DRMTAP_LAYERS_MAX_FDS];
-    uint32_t nfds = 0;
-    int r = drmtap_helper_grab_layers(ctx, buf, sizeof(buf), &len, fds,
-                                      DRMTAP_LAYERS_MAX_FDS, &nfds);
-    if (r < 0) {
-        return r;
-    }
-    r = drmtap_packet_decode(buf, len, nfds, s);
-    if (r < 0) {
-        for (uint32_t i = 0; i < nfds; i++) {
-            close(fds[i]);
-        }
-        drmtap_set_error(ctx, "helper sent a malformed layer packet (%d)", r);
-        return -EPROTO;
-    }
-    for (uint32_t i = 0; i < nfds; i++) {
-        s->fds[i] = fds[i];
-    }
-    r = validate_layer_fds(ctx, s);
-    if (r < 0) {
-        drmtap_layers_close_fds(s);
-        return r;
-    }
-    ctx->cur_hdr_eotf = s->hdr_eotf;
-    ctx->cur_hdr_max_nits = s->hdr_max_nits;
-    /* CMD_GRAB_LAYERS does not carry a CRTC GAMMA_LUT on the wire; read it
-     * from our own DRM fd (unprivileged KMS read) so any 0.6.0+ helper gets
-     * the LUT without extending the helper protocol. */
-    read_crtc_gamma_lut(ctx, ctx->crtc_id);
-    s->has_gamma_lut = ctx->cur_has_gamma_lut;
-    if (s->has_gamma_lut) {
-        memcpy(s->gamma_lut, ctx->cur_gamma_lut, sizeof(s->gamma_lut));
-    }
-    return 0;
-}
-
-/* grab_desc after a long underlay, through the helper. CMD_GRAB answers for the
- * primary plane, which in an underlay is the window, so the covering layer comes
- * from CMD_GRAB_LAYERS, with its own buffer and its own layout staged in ctx->fb2_*.
- * When that is not possible the answer stays -EAGAIN, as during the first
- * DRMTAP_UNDERLAY_EAGAIN_MS: a descriptor never pairs one plane's metadata with the
- * buffer of another plane. */
-static int helper_cover_layer(drmtap_ctx *ctx, uint32_t plane_id, helper_grab_result_t *res) {
-    drmtap_layer_set s;
-    int r = helper_layers(ctx, &s);
-    if (r < 0) {
-        drmtap_set_error(ctx, "crtc %u: underlay, and the helper could not export the "
-                         "covering plane %u (%s). Keep the previous frame, or capture "
-                         "with drmtap_grab_packet()", ctx->crtc_id, plane_id, strerror(-r));
-        return -EAGAIN;
-    }
-    const drmtap_layer *l = NULL;
-    for (uint32_t i = 0; i < s.count; i++) {
-        if (s.layers[i].plane_id == plane_id) {
-            l = &s.layers[i];
-        }
-    }
-    if (l && !drmtap_layer_covers(l, s.crtc_w, s.crtc_h)) {
-        l = NULL;   /* the helper read a newer commit: that plane no longer covers */
-    }
-    int one_fd = l != NULL;
-    for (uint32_t p = 1; l && p < l->num_planes; p++) {
-        one_fd = one_fd && l->fd_index[p] == l->fd_index[0];
-    }
-    int fd = (l && one_fd) ? fcntl(s.fds[l->fd_index[0]], F_DUPFD_CLOEXEC, 0) : -1;
-    if (fd < 0) {
-        drmtap_layers_close_fds(&s);
-        drmtap_set_error(ctx, "crtc %u: underlay, and the helper's planes do not give the "
-                         "covering plane %u as one buffer (%s). Keep the previous frame, "
-                         "or capture with drmtap_grab_packet()", ctx->crtc_id, plane_id,
-                         !l ? "it no longer covers the CRTC"
-                            : !one_fd ? "its planes span buffers" : strerror(errno));
-        return -EAGAIN;
-    }
-    memset(res, 0, sizeof(*res));
-    res->dmabuf_fd = fd;
-    res->wire.width = l->fb_width;
-    res->wire.height = l->fb_height;
-    res->wire.stride = l->pitches[0];
-    res->wire.format = l->format;
-    res->wire.modifier = l->modifier;
-    res->wire.fb_id = l->fb_id;
-    res->wire.flags = HELPER_FLAG_HAS_DMABUF;
-    res->wire.hdr_eotf = s.hdr_eotf;
-    res->wire.hdr_max_nits = s.hdr_max_nits;
-    ctx->fb2_num_planes = (int)l->num_planes;
-    ctx->fb2_fb_id = l->fb_id;
-    for (uint32_t p = 0; p < 4; p++) {
-        ctx->fb2_pitches[p] = p < l->num_planes ? l->pitches[p] : 0;
-        ctx->fb2_offsets[p] = p < l->num_planes ? l->offsets[p] : 0;
-    }
-    /* the crop rect of the buffer the helper sent, not of our earlier read */
-    drmtap_layer_plane_rect(l, &ctx->sw_override);
-    drmtap_layers_close_fds(&s);
-    return 0;
-}
-
-/* The helper read its own framebuffer, which is a newer one when the compositor
- * flipped since our GetFB2: stage the layout of the fb it actually sent. Only a
- * flip of the same buffer chain (same size, format and modifier) is taken; any
- * other fb is another plane's buffer, and that frame is skipped. */
-static int helper_restage_fb(drmtap_ctx *ctx, const drmModeFB2 *asked, uint32_t fb_id) {
-    drmModeFB2 *f = drmModeGetFB2(ctx->drm_fd, fb_id);
-    if (!f) {
-        drmtap_set_error(ctx, "the helper sent fb %u, which is already gone: frame "
-                         "skipped", fb_id);
-        return -EAGAIN;
-    }
-    if (f->width != asked->width || f->height != asked->height ||
-        f->pixel_format != asked->pixel_format || f->modifier != asked->modifier) {
-        drmtap_set_error(ctx, "the helper sent fb %u (%ux%u %s), not a flip of the "
-                         "fb %u asked for (%ux%u %s): frame skipped", fb_id, f->width,
-                         f->height, drmtap_fourcc_str(f->pixel_format, (char[11]){0}), asked->fb_id,
-                         asked->width, asked->height, drmtap_fourcc_str(asked->pixel_format, (char[11]){0}));
-        for (int p = 0; p < 4; p++) {
-            int seen = 0;
-            for (int q = 0; q < p; q++) {
-                seen = seen || f->handles[q] == f->handles[p];
-            }
-            if (f->handles[p] && !seen) {
-                drmtap_gem_close(ctx, f->handles[p]);
-            }
-        }
-        drmModeFreeFB2(f);
-        return -EAGAIN;
-    }
-    ctx->fb2_num_planes = 0;
-    ctx->fb2_fb_id = fb_id;
-    for (int p = 0; p < 4; p++) {
-        ctx->fb2_pitches[p] = f->pitches[p];
-        ctx->fb2_offsets[p] = f->offsets[p];
-        if (f->handles[p] || f->pitches[p]) {
-            ctx->fb2_num_planes = p + 1;
-        }
-    }
-    uint32_t closed[4] = {0, 0, 0, 0};
-    for (int p = 0; p < 4; p++) {
-        uint32_t h = f->handles[p];
-        int seen = 0;
-        for (int q = 0; q < p; q++) {
-            seen = seen || closed[q] == h;
-        }
-        if (h && !seen) {
-            drmtap_gem_close(ctx, h);
-        }
-        closed[p] = h;
-    }
-    drmModeFreeFB2(f);
-    return 0;
-}
-
-/* Capture every lit layer and compose them, for the in-process consumers. Exports
- * the buffers itself with CAP_SYS_ADMIN; otherwise asks the helper when
- * allow_helper. -E2BIG: more lit planes than a frame carries. */
-static int grab_composed(drmtap_ctx *ctx, drmtap_frame_info *frame, int allow_helper) {
-    drmtap_layer_set s;
-    int retried = 0;
-    int n = drmtap_kms_capture_layers(ctx->drm_fd, &ctx->layer_cache, ctx->crtc_id, &s,
-                                      &retried);
-    if (n == -EACCES) {
-        if (!allow_helper) {
-            return -EACCES;
-        }
-        int r = helper_layers(ctx, &s);
-        if (r < 0) {
-            return r;
-        }
-    } else if (n < 0) {
-        drmtap_set_error(ctx, "reading the planes of crtc %u: %s", ctx->crtc_id,
-                         strerror(-n));
-        return n;
-    } else if (n == 0) {
-        drmtap_set_error(ctx, "No active plane found for capture");
-        return -ENODEV;
-    } else if (s.lit > s.count) {
-        return -E2BIG;
-    } else {
-        int r = drmtap_kms_crtc_size(ctx->drm_fd, ctx->crtc_id, &s.crtc_w, &s.crtc_h);
-        if (r < 0) {
-            drmtap_layers_close_fds(&s);
-            drmtap_set_error(ctx, "crtc %u has no mode to compose into", ctx->crtc_id);
-            return r;
-        }
-        s.hdr_eotf = ctx->cur_hdr_eotf;
-        s.hdr_max_nits = ctx->cur_hdr_max_nits;
-        s.has_gamma_lut = ctx->cur_has_gamma_lut;
-        if (s.has_gamma_lut) {
-            memcpy(s.gamma_lut, ctx->cur_gamma_lut, sizeof(s.gamma_lut));
-        }
-    }
-    if (retried) {
-        drmtap_debug_log(ctx, "layers: a plane flipped during the export; read them again");
-    }
-    int ret = compose_layers(ctx, &s, frame);
-    if (ret == 0) {
-        int pi = drmtap_layers_primary(&s);
-        ctx->grab_plane_id = s.layers[pi >= 0 ? pi : 0].plane_id;
-        ctx->last_frame_composed = 1;
-    }
-    drmtap_layers_close_fds(&s);
-    return ret;
-}
-
 static int64_t mono_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -1673,8 +752,8 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
      * lookup runs, as before 0.6.0. The fb_id comes from the same read: never
      * cached across frames. */
     drmtap_layer_set ls;
-    int nl = read_layers(ctx, &ls);
-    read_hdr_for_current_crtc(ctx);
+    int nl = drmtap_read_layers(ctx, &ls);
+    drmtap_read_hdr_for_current_crtc(ctx);
     uint32_t plane_id = 0;
     uint32_t fb_id = 0;
     int cover = -1;   /* grab_desc after a long underlay: the layer it returns */
@@ -1727,7 +806,7 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
                                  ls.layers[cover].plane_id);
             }
         } else {
-            int r = grab_composed(ctx, frame, 1);
+            int r = drmtap_grab_composed(ctx, frame, 1);
             if (r == 0) {
                 return 0;
             }
@@ -1768,7 +847,7 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
              * done, its buffer as before. The zero-copy paths (drmtap_grab,
              * drmtap_grab_desc) keep returning the buffer: their contract is an fd.
              * Any compose error falls back: a frame of the old size beats no frame. */
-            int r = grab_composed(ctx, frame, 1);
+            int r = drmtap_grab_composed(ctx, frame, 1);
             one_layer_composed(ctx, &ls.layers[0], ctx->crtc_id, cw, ch, r);
             if (r == 0 || one_layer_error_is_final(r)) {
                 return r;
@@ -1781,7 +860,7 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
         drmtap_set_error(ctx, "No active plane found for capture");
         return -ENODEV;
     } else {
-        plane_id = find_primary_plane(ctx);
+        plane_id = drmtap_find_primary_plane(ctx);
         if (plane_id == 0) {
             drmtap_set_error(ctx, "No active plane found for capture");
             return -ENODEV;
@@ -1894,7 +973,7 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
         if (cover >= 0) {
             /* grab_desc after a long underlay: the covering layer, never CMD_GRAB's
              * primary (the window) under the covering layer's metadata. */
-            ret = helper_cover_layer(ctx, ls.layers[cover].plane_id, &hresult);
+            ret = drmtap_helper_cover_layer(ctx, ls.layers[cover].plane_id, &hresult);
             if (ret < 0) {
                 drmModeFreeFB2(fb2);
                 return ret;
@@ -1902,7 +981,7 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
         } else {
             ret = drmtap_helper_grab(ctx, &hresult, pixel_buf, buf_size);
             if (ret == 0 && hresult.wire.fb_id != fb_id) {
-                int rr = helper_restage_fb(ctx, fb2, hresult.wire.fb_id);
+                int rr = drmtap_helper_restage_fb(ctx, fb2, hresult.wire.fb_id);
                 if (rr < 0) {
                     if (hresult.dmabuf_fd >= 0) {
                         close(hresult.dmabuf_fd);
@@ -1968,7 +1047,7 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
          * (and clear any stale LUT) from our own DRM fd (unprivileged KMS read). */
         ctx->cur_hdr_eotf = hresult.wire.hdr_eotf;
         ctx->cur_hdr_max_nits = hresult.wire.hdr_max_nits;
-        read_crtc_gamma_lut(ctx, ctx->crtc_id);
+        drmtap_read_crtc_gamma_lut(ctx, ctx->crtc_id);
 
         /* The helper validates its own geometry, but it sends it over the wire —
          * re-check before we mmap/size anything from those values. BOTH checks are
@@ -2052,7 +1131,7 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
                  * heap path above and bracket the CPU read with DMA_BUF_SYNC so
                  * cache-coherency is correct (stale pixels otherwise, notably on
                  * ARM/Jetson). The matching SYNC_END runs in the cleanup block. */
-                priv->sync_started = (dmabuf_sync_start(dmabuf_fd) == 0);
+                priv->sync_started = (drmtap_dmabuf_sync_start(dmabuf_fd) == 0);
 
                 drmtap_debug_log(ctx,
                     "helper V3: mmap'd DMA-BUF fd=%d (%zu bytes), "
@@ -2281,7 +1360,7 @@ static int do_grab(drmtap_ctx *ctx, drmtap_frame_info *frame, int do_mmap, int o
              * This is the ONLY START on this path, so START and END stay 1:1 per
              * frame, including when the mmap above failed and EGL took over. */
             if (!gtt_linear) {
-                priv->sync_started = (dmabuf_sync_start(prime_fd) == 0);
+                priv->sync_started = (drmtap_dmabuf_sync_start(prime_fd) == 0);
                 priv->mapped = map_base;
                 priv->mapped_size = map_len;
             }
@@ -2935,7 +2014,7 @@ void drmtap_frame_release(drmtap_ctx *ctx, drmtap_frame_info *frame) {
         if (priv->mapped && priv->mapped_size > 0) {
             if (priv->mapped != MAP_FAILED) {
                 if (priv->sync_started && priv->prime_fd >= 0) {
-                    dmabuf_sync_end(priv->prime_fd);
+                    drmtap_dmabuf_sync_end(priv->prime_fd);
                 }
                 munmap(priv->mapped, priv->mapped_size);
             }
@@ -3024,7 +2103,7 @@ static int find_or_alloc_slot(drmtap_ctx *ctx, uint32_t fb_id) {
     // gone and the END can no longer be issued. The one caller already closes
     // every window before getting here, so this is a backstop for the next one.
     if (ctx->fast_slots[0].sync_started && ctx->fast_slots[0].prime_fd >= 0) {
-        dmabuf_sync_end(ctx->fast_slots[0].prime_fd);
+        drmtap_dmabuf_sync_end(ctx->fast_slots[0].prime_fd);
         ctx->fast_slots[0].sync_started = 0;
     }
     if (ctx->fast_slots[0].mmap_ptr &&
@@ -3092,12 +2171,12 @@ static int drmtap_grab_mapped_fast_impl(drmtap_ctx *ctx, drmtap_frame_info *fram
      * stretched or smaller than the screen (composed, 0.6.1).
      * No plane properties (no atomic cap): the legacy lookup, as before. */
     drmtap_layer_set ls;
-    int nl = read_layers(ctx, &ls);
+    int nl = drmtap_read_layers(ctx, &ls);
     if (nl > 1) {
-        read_hdr_for_current_crtc(ctx);
+        drmtap_read_hdr_for_current_crtc(ctx);
         /* The previous fast frame is superseded: close its CPU-access window. */
         fast_sync_close(ctx);
-        int r = grab_composed(ctx, frame, 0);
+        int r = drmtap_grab_composed(ctx, frame, 0);
         if (r == 0) {
             return 0;
         }
@@ -3131,9 +2210,9 @@ static int drmtap_grab_mapped_fast_impl(drmtap_ctx *ctx, drmtap_frame_info *fram
         if (drmtap_kms_crtc_size(ctx->drm_fd, ctx->crtc_id, &cw, &ch) == 0 &&
             !drmtap_layer_is_screen(&ls.layers[0], cw, ch) &&
             one_layer_should_compose(ctx, &ls.layers[0], ctx->crtc_id, cw, ch)) {
-            read_hdr_for_current_crtc(ctx);
+            drmtap_read_hdr_for_current_crtc(ctx);
             fast_sync_close(ctx);
-            int r = grab_composed(ctx, frame, 0);
+            int r = drmtap_grab_composed(ctx, frame, 0);
             one_layer_composed(ctx, &ls.layers[0], ctx->crtc_id, cw, ch, r);
             if (r == 0 || one_layer_error_is_final(r)) {
                 return r;
@@ -3156,7 +2235,7 @@ static int drmtap_grab_mapped_fast_impl(drmtap_ctx *ctx, drmtap_frame_info *fram
                 ctx->sw_override_on = 1;
             }
         }
-        read_hdr_for_current_crtc(ctx);
+        drmtap_read_hdr_for_current_crtc(ctx);
         if (!ctx->fast_initialized) {
             for (int i = 0; i < DRMTAP_FAST_SLOTS; i++) {
                 memset(&ctx->fast_slots[i], 0, sizeof(ctx->fast_slots[i]));
@@ -3184,7 +2263,7 @@ static int drmtap_grab_mapped_fast_impl(drmtap_ctx *ctx, drmtap_frame_info *fram
     } else {
         /* Step 1: Find plane on first call only */
         if (!ctx->fast_initialized) {
-            ctx->fast_plane_id = find_primary_plane(ctx);
+            ctx->fast_plane_id = drmtap_find_primary_plane(ctx);
             if (ctx->fast_plane_id == 0) {
                 drmtap_set_error(ctx, "No active plane found for capture");
                 return -ENODEV;
@@ -3198,7 +2277,7 @@ static int drmtap_grab_mapped_fast_impl(drmtap_ctx *ctx, drmtap_frame_info *fram
             ctx->fast_initialized = 1;
             drmtap_debug_log(ctx, "fast2: initialized plane=%u", ctx->fast_plane_id);
         }
-        read_hdr_for_current_crtc(ctx);
+        drmtap_read_hdr_for_current_crtc(ctx);
 
         /* Step 2: Refresh fb_id (cheap ioctl, ~0.05ms) */
         drmModePlane *plane = drmModeGetPlane(ctx->drm_fd, ctx->fast_plane_id);
@@ -3436,7 +2515,7 @@ static int drmtap_grab_mapped_fast_impl(drmtap_ctx *ctx, drmtap_frame_info *fram
          * invalidation before the first read of the slot being populated, since
          * no second START follows a successful mmap here. It must stay, and it
          * must be recorded so an END follows exactly once. */
-        sync_started = (dmabuf_sync_start(prime_fd) == 0);
+        sync_started = (drmtap_dmabuf_sync_start(prime_fd) == 0);
         mapped = map_plane(prime_fd, 0, fb2->offsets[0], size, &map_base, &map_len);
         /* Test hook (drmtap_force_mmap_fail): drop a successful mapping so the
          * EGL fd fallback is exercised on a GPU whose scanout IS CPU-mappable.
@@ -3501,7 +2580,7 @@ static int drmtap_grab_mapped_fast_impl(drmtap_ctx *ctx, drmtap_frame_info *fram
             /* No reset of sync_started after the END: this path returns without
              * caching a slot, so nothing reads it again. */
             if (sync_started) {
-                dmabuf_sync_end(prime_fd);
+                drmtap_dmabuf_sync_end(prime_fd);
             }
             close(prime_fd);
             frame->dma_buf_fd = -1;  /* prime_fd is closed; don't hand back a stale fd */
@@ -3526,7 +2605,7 @@ static int drmtap_grab_mapped_fast_impl(drmtap_ctx *ctx, drmtap_frame_info *fram
             "This GPU needs the EGL detile path; use drmtap_grab_mapped() or "
             "build with -Degl=enabled.", fb_id);
         if (sync_started) {
-            dmabuf_sync_end(prime_fd);
+            drmtap_dmabuf_sync_end(prime_fd);
         }
         close(prime_fd);
         drmtap_gem_close(ctx, fb2->handles[0]);
@@ -3718,7 +2797,7 @@ static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc 
      *      CLOSED when the size cannot be determined. */
     if (desc->dma_buf_fd >= 0) {
         size_t need = drmtap_plane_bytes(desc->modifier, desc->pitches[0], desc->height);
-        if (dmabuf_sync_start(desc->dma_buf_fd) != 0) {
+        if (drmtap_dmabuf_sync_start(desc->dma_buf_fd) != 0) {
             drmtap_set_error(ctx, "convert: fd is not a dma-buf");
             return -EINVAL;
         }
@@ -3729,7 +2808,7 @@ static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc 
                 fd_size = st.st_size;
             }
         }
-        dmabuf_sync_end(desc->dma_buf_fd);
+        drmtap_dmabuf_sync_end(desc->dma_buf_fd);
         if (fd_size <= 0 ||
             (uint64_t)desc->offsets[0] + (uint64_t)need > (uint64_t)fd_size) {
             drmtap_set_error(ctx, "convert: descriptor exceeds dma-buf size "
@@ -3811,7 +2890,7 @@ static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc 
      *    lseek(SEEK_END) reports the dma-buf size across kernels (fstat returns
      *    0 for a dma-buf before Linux 5.3, which would falsely reject every
      *    frame); fstat is only a fallback when lseek yields nothing. */
-    if (dmabuf_sync_start(desc->dma_buf_fd) != 0) {
+    if (drmtap_dmabuf_sync_start(desc->dma_buf_fd) != 0) {
         drmtap_set_error(ctx, "convert: fd is not a DMA-BUF; refusing to mmap "
                          "an untrusted non-dma-buf source");
         return -EINVAL;
@@ -3831,7 +2910,7 @@ static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc 
      * this rejects only pathological/unknown-size fds, never a legitimate frame. */
     if (fd_size <= 0 ||
         (uint64_t)desc->offsets[0] + (uint64_t)map_size > (uint64_t)fd_size) {
-        dmabuf_sync_end(desc->dma_buf_fd);
+        drmtap_dmabuf_sync_end(desc->dma_buf_fd);
         drmtap_set_error(ctx, "convert: dma-buf size unknown or too small for the "
                          "declared geometry (buffer %lld bytes, need offset %u "
                          "+ %zu)", (long long)fd_size, desc->offsets[0], map_size);
@@ -3840,7 +2919,7 @@ static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc 
     /* The CPU converters read rows as 32-bit words, so a descriptor from
      * another process must keep the plane and every row 4-byte aligned. */
     if ((desc->offsets[0] | desc->pitches[0]) & 3u) {
-        dmabuf_sync_end(desc->dma_buf_fd);
+        drmtap_dmabuf_sync_end(desc->dma_buf_fd);
         drmtap_set_error(ctx, "convert: offset %u or pitch %u is not 4-byte aligned",
                          desc->offsets[0], desc->pitches[0]);
         return -EINVAL;
@@ -3865,7 +2944,7 @@ static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc 
                 if (ifd >= 0) {
                     close(ifd);
                 }
-                dmabuf_sync_end(desc->dma_buf_fd);
+                drmtap_dmabuf_sync_end(desc->dma_buf_fd);
                 drmtap_set_error(ctx, "convert: cannot import the tiled dma-buf to check "
                                  "its bit-6 swizzle (%s); refusing a CPU detile",
                                  strerror(e));
@@ -3877,7 +2956,7 @@ static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc 
                                                       &gtt_base, &gtt_len);
             if (gr < 0) {
                 close(ifd);
-                dmabuf_sync_end(desc->dma_buf_fd);
+                drmtap_dmabuf_sync_end(desc->dma_buf_fd);
                 return gr;
             }
         }
@@ -3892,7 +2971,7 @@ static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc 
                                         &map_base, &map_len);
     if (mapped == MAP_FAILED) {
         int mmap_errno = errno;
-        dmabuf_sync_end(desc->dma_buf_fd);
+        drmtap_dmabuf_sync_end(desc->dma_buf_fd);
         drmtap_set_error(ctx, "convert: mmap(%zu) failed: %s "
                          "(and no usable EGL path)",
                          map_size, strerror(mmap_errno));
@@ -3942,7 +3021,7 @@ static int drmtap_convert_dmabuf_impl(drmtap_ctx *ctx, const drmtap_dmabuf_desc 
     }
 
     if (sync_started) {
-        dmabuf_sync_end(desc->dma_buf_fd);
+        drmtap_dmabuf_sync_end(desc->dma_buf_fd);
     }
     if (gtt_base) {
         munmap(gtt_base, gtt_len);
@@ -4093,11 +3172,11 @@ static int drmtap_grab_packet_impl(drmtap_ctx *ctx, drmtap_packet *pkt) {
                          "grab needs a KMS context from drmtap_open");
         return -ENOTSUP;
     }
-    if (ctx->crtc_id == 0 && select_first_active_crtc(ctx) == 0) {
+    if (ctx->crtc_id == 0 && drmtap_select_first_active_crtc(ctx) == 0) {
         drmtap_set_error(ctx, "No active plane found for capture");
         return -ENODEV;
     }
-    read_hdr_for_current_crtc(ctx);
+    drmtap_read_hdr_for_current_crtc(ctx);
 
     drmtap_layer_set s;
     int retried = 0;
@@ -4110,7 +3189,7 @@ static int drmtap_grab_packet_impl(drmtap_ctx *ctx, drmtap_packet *pkt) {
         return packet_from_desc(ctx, pkt);
     }
     if (n == -EACCES) {
-        int r = helper_layers(ctx, &s);
+        int r = drmtap_helper_layers(ctx, &s);
         if (r == -ENOTSUP || r == -EIO) {
             /* An old helper, or one that could not export these layers (more than a
              * packet carries, for one): one plane, like grab_desc. */
@@ -4200,7 +3279,7 @@ static int convert_one_layer(drmtap_ctx *ctx, const drmtap_layer_set *s, uint32_
     }
     /* Below 4 bytes per pixel, or YUV at 4 (AYUV, XYUV8888): the descriptor path
      * carries no YCbCr encoding or range, the composer does. */
-    int gpu = layer_min_bpp(l->format) < 4 || l->format == DRM_FORMAT_AYUV ||
+    int gpu = drmtap_layer_min_bpp(l->format) < 4 || l->format == DRM_FORMAT_AYUV ||
               l->format == DRM_FORMAT_XYUV8888;
     for (uint32_t p = 1; !gpu && p < l->num_planes; p++) {
         gpu = l->fd_index[p] != l->fd_index[0];
@@ -4224,7 +3303,7 @@ static int convert_one_layer(drmtap_ctx *ctx, const drmtap_layer_set *s, uint32_
         o->rotation = DRMTAP_ROT_0;
         o->alpha = 0xffffu;
         o->blend = DRMTAP_BLEND_NONE;
-        return compose_layers(ctx, &one, frame);
+        return drmtap_compose_layers(ctx, &one, frame);
     }
     drmtap_dmabuf_desc d;
     memset(&d, 0, sizeof(d));
@@ -4277,7 +3356,7 @@ static int drmtap_convert_packet_impl(drmtap_ctx *ctx, const void *bytes, size_t
     for (size_t i = 0; i < nfds; i++) {
         s.fds[i] = fds[i];
     }
-    r = validate_layer_fds(ctx, &s);
+    r = drmtap_validate_layer_fds(ctx, &s);
     if (r < 0) {
         return r;
     }
@@ -4298,7 +3377,7 @@ static int drmtap_convert_packet_impl(drmtap_ctx *ctx, const void *bytes, size_t
         }
         return r;
     }
-    r = compose_layers(ctx, &s, frame);
+    r = drmtap_compose_layers(ctx, &s, frame);
     if (r == 0) {
         ctx->last_frame_composed = 1;
     }

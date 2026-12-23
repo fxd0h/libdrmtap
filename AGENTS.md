@@ -392,6 +392,9 @@ libdrmtap/
 │   ├── drmtap_internal.h  ← Internal shared declarations (NOT installed)
 │   ├── drm_enumerate.c    ← Plane/CRTC/connector enumeration
 │   ├── drm_grab.c         ← Scanout framebuffer capture (V3 zero-copy / V2 fallback)
+│   ├── drm_kms.c          ← KMS queries for capture: CRTC, primary plane, HDR, GAMMA_LUT, rotation
+│   ├── drm_layers.c       ← Multi-plane scanout: validate, compose, restage the lit planes
+│   ├── drm_grab_parts.h   ← Functions shared by the three drm_*.c capture files (internal)
 │   ├── cursor.c           ← Hardware cursor plane: image, position, hotspot
 │   ├── pixel_convert.c    ← CPU deswizzle + format conversion (fallback path)
 │   ├── gpu_egl.c          ← GPU-universal EGL/GLES2 detiler (PRIMARY detile path)
