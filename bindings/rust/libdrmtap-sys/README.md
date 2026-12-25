@@ -1,3 +1,5 @@
+![libdrmtap](https://raw.githubusercontent.com/fxd0h/libdrmtap/main/docs/banner.jpg)
+
 # libdrmtap-sys
 
 Raw FFI bindings for [libdrmtap](https://github.com/fxd0h/libdrmtap), a C library for capturing Linux screen framebuffers via DRM/KMS.

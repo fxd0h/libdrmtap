@@ -1,3 +1,5 @@
+![libdrmtap](https://raw.githubusercontent.com/fxd0h/libdrmtap/main/docs/banner.jpg)
+
 # libdrmtap
 
 Safe Rust wrapper for [libdrmtap](https://github.com/fxd0h/libdrmtap), DRM/KMS screen capture for Linux.
