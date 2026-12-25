@@ -33,6 +33,7 @@ a breaking ABI change (see `DRMTAP_ABI_MAJOR` in the rustdesk loader).
 | `check-abi-symbols.sh <libdrmtap.so>` | Fails if the exported symbols differ from the global list of `libdrmtap.map`, or one is not declared in `include/drmtap.h`. Runs as the `abi_symbols` meson test. |
 | `check-helper-paths.sh` | Fails if the helper search list documented in `include/drmtap.h` differs from the one `src/privilege_helper.c` searches. CI runs it. |
 | `verify-no-helper-build.sh [src]` | Builds with and without `-Dhelper=disabled` and checks the disabled build has no fork/exec path. |
+| `diagrams.py [outdir]` | Draws `docs/architecture.svg`, `docs/split-capture.svg` and `docs/performance.svg`. Edit the text and numbers there, then run it from the repo root with `docs` as outdir. |
 | `drmtap-report.sh` | Collects what a capture bug report needs (build options, helper, capabilities, a debug capture) in one run. |
 | `check-version.sh` | Fails if any version site disagrees with the canonical header, or if `csrc/` has drifted from the library. Also prints a non-fatal advisory listing every libdrmtap version string **across the whole repo** (`*.md`/`*.toml`/`*.rs` under `docs/`, `contrib/`, `AGENTS.md`, the crates and the READMEs — not just the top-level ones) that is not the canonical version, for manual review. Wired into CI as the `version-coherence` job. |
 

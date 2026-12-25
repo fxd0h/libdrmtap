@@ -1,0 +1,64 @@
+<!-- SPDX-License-Identifier: MIT
+     Copyright (c) 2026 Mariano Abad <weimaraner@gmail.com> -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 700" width="1200" height="700" role="img" aria-labelledby="t d" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title id="t">Split capture</title>
+  <desc id="d">A privileged process calls drmtap_grab_packet and never loads libEGL or libGLESv2. It sends the packet of dma-buf fds and metadata to an unprivileged process, which opens a render node and converts it with EGL to linear XRGB8888.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0b101b"/><stop offset="100%" stop-color="#111827"/></linearGradient>
+    <marker id="a0" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#7486a0"/></marker>
+    <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#338ced"/></marker>
+    <marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#9887ef"/></marker>
+    <marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#e76624"/></marker>
+    <marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#00a888"/></marker>
+    <marker id="a5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#e2b340"/></marker>
+  </defs>
+  <rect width="1200" height="700" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="698" rx="15" fill="none" stroke="#1e293b" stroke-width="2"/>
+  <text x="44" y="54" fill="#f8fafc" font-size="26" font-weight="700">Split capture: no GPU stack where the privileges are</text>
+  <text x="44" y="84" fill="#a9b6c9" font-size="17">The process that can read the scanout only exports it. Another one, without privileges, draws the pixels.</text>
+  <text x="44" y="172" fill="#f8fafc" font-size="19" font-weight="700">Privileged</text>
+  <text x="44" y="196" fill="#a9b6c9" font-size="16">can read the scanout</text>
+  <text x="44" y="312" fill="#f8fafc" font-size="19" font-weight="700">Unprivileged</text>
+  <text x="44" y="336" fill="#a9b6c9" font-size="16">your encoder</text>
+  <line x1="44" y1="238" x2="1156" y2="238" stroke="#1e293b" stroke-width="1.5"/>
+  <rect x="270" y="134" width="300" height="84" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <text x="288" y="169.5" fill="#f8fafc" font-size="19" font-weight="700">drmtap_grab_packet()</text>
+  <text x="288" y="193.5" fill="#a9b6c9" font-size="16">or drmtap_grab_desc()</text>
+  <rect x="640" y="134" width="260" height="84" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="658" y="169.5" fill="#f8fafc" font-size="19" font-weight="700">send the packet</text>
+  <text x="658" y="193.5" fill="#a9b6c9" font-size="16">your socket, SCM_RIGHTS</text>
+  <path d="M 570 176 H 636" fill="none" stroke="#e2b340" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a5)"/>
+  <rect x="270" y="274" width="300" height="84" rx="10" fill="#211f3f" stroke="#9887ef" stroke-width="2"/>
+  <text x="288" y="309.5" fill="#f8fafc" font-size="19" font-weight="700">drmtap_open_render()</text>
+  <text x="288" y="333.5" fill="#a9b6c9" font-size="16">EGL on a render node</text>
+  <rect x="640" y="274" width="260" height="84" rx="10" fill="#211f3f" stroke="#9887ef" stroke-width="2"/>
+  <text x="658" y="309.5" fill="#f8fafc" font-size="19" font-weight="700">drmtap_convert_packet()</text>
+  <text x="658" y="333.5" fill="#a9b6c9" font-size="16">detile, compose, tone-map</text>
+  <rect x="960" y="274" width="196" height="84" rx="10" fill="#0d2a2b" stroke="#00a888" stroke-width="2"/>
+  <text x="1058.0" y="309.5" fill="#f8fafc" font-size="19" font-weight="700" text-anchor="middle">XRGB8888</text>
+  <text x="1058.0" y="333.5" fill="#a9b6c9" font-size="16" text-anchor="middle">linear, 8-bit</text>
+  <path d="M 770 218 V 270" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a0)"/>
+  <text x="784" y="250" fill="#a9b6c9" font-size="16">dma-buf fds + metadata</text>
+  <path d="M 570 316 H 636" fill="none" stroke="#9887ef" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a2)"/>
+  <path d="M 900 316 H 956" fill="none" stroke="#00a888" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a4)"/>
+  <line x1="44" y1="400" x2="1156" y2="400" stroke="#334155" stroke-width="1.5"/>
+  <text x="44" y="440" fill="#a9b6c9" font-size="15" font-weight="700">CALLS</text>
+  <text x="470" y="440" fill="#a9b6c9" font-size="15" font-weight="700">LOAD LIBEGL / LIBGLESV2</text>
+  <rect x="44" y="463" width="10" height="20" rx="3" fill="#e2b340"/>
+  <text x="66" y="478" fill="#f8fafc" font-size="16" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">drmtap_grab_desc(), drmtap_grab_packet()</text>
+  <text x="470" y="478" fill="#a9b6c9" font-size="16">never</text>
+  <rect x="44" y="495" width="10" height="20" rx="3" fill="#338ced"/>
+  <text x="66" y="510" fill="#f8fafc" font-size="16" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">drmtap_grab()</text>
+  <text x="470" y="510" fill="#a9b6c9" font-size="16">only to compose a screen of several planes</text>
+  <rect x="44" y="527" width="10" height="20" rx="3" fill="#9887ef"/>
+  <text x="66" y="542" fill="#f8fafc" font-size="16" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">drmtap_grab_mapped()</text>
+  <text x="470" y="542" fill="#a9b6c9" font-size="16">for a tiled or compressed scanout, several planes, or a plane</text>
+  <text x="470" y="574" fill="#a9b6c9" font-size="16">that is not the whole screen; not for one LINEAR plane</text>
+  <rect x="44" y="591" width="10" height="20" rx="3" fill="#9887ef"/>
+  <text x="66" y="606" fill="#f8fafc" font-size="16" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">drmtap_convert_dmabuf(), _packet()</text>
+  <text x="470" y="606" fill="#a9b6c9" font-size="16">always</text>
+  <rect x="44" y="623" width="10" height="20" rx="3" fill="#7486a0"/>
+  <text x="66" y="638" fill="#f8fafc" font-size="16">any call with setuid, setgid or file caps</text>
+  <text x="470" y="638" fill="#a9b6c9" font-size="16">never: the library refuses to load them</text>
+  <text x="44" y="676" fill="#7486a0" font-size="15">DRMTAP_NO_EGL=1 keeps every call from loading them. The README has the exact cases.</text>
+</svg>

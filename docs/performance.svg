@@ -1,0 +1,55 @@
+<!-- SPDX-License-Identifier: MIT
+     Copyright (c) 2026 Mariano Abad <weimaraner@gmail.com> -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 560" width="1200" height="560" role="img" aria-labelledby="t d" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title id="t">Capture cost</title>
+  <desc id="d">CPU used by the capture loop as a share of one core: Intel Meteor Lake dual 3840x2160 at 60 Hz about 16 percent plus 0.4 in the helper, Jetson Orin Nano 1920x1080 about 11 plus 0.4, a plain virtio-gpu VM about 1.2 plus 0.7.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0b101b"/><stop offset="100%" stop-color="#111827"/></linearGradient>
+    <marker id="a0" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#7486a0"/></marker>
+    <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#338ced"/></marker>
+    <marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#9887ef"/></marker>
+    <marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#e76624"/></marker>
+    <marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#00a888"/></marker>
+    <marker id="a5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#e2b340"/></marker>
+  </defs>
+  <rect width="1200" height="560" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="558" rx="15" fill="none" stroke="#1e293b" stroke-width="2"/>
+  <text x="44" y="54" fill="#f8fafc" font-size="26" font-weight="700">Capture cost, % of one core</text>
+  <text x="44" y="84" fill="#a9b6c9" font-size="17">The grab and detile loop in your process, and the drmtap-helper process. Ubuntu 24.04, approximate.</text>
+  <line x1="420.0" y1="130" x2="420.0" y2="470" stroke="#7486a0" stroke-width="1.5"/>
+  <text x="420.0" y="500" fill="#a9b6c9" font-size="16" text-anchor="middle">0</text>
+  <line x1="585.0" y1="130" x2="585.0" y2="470" stroke="#1e293b" stroke-width="1.5" stroke-dasharray="4 6"/>
+  <text x="585.0" y="500" fill="#a9b6c9" font-size="16" text-anchor="middle">5</text>
+  <line x1="750.0" y1="130" x2="750.0" y2="470" stroke="#1e293b" stroke-width="1.5" stroke-dasharray="4 6"/>
+  <text x="750.0" y="500" fill="#a9b6c9" font-size="16" text-anchor="middle">10</text>
+  <line x1="915.0" y1="130" x2="915.0" y2="470" stroke="#1e293b" stroke-width="1.5" stroke-dasharray="4 6"/>
+  <text x="915.0" y="500" fill="#a9b6c9" font-size="16" text-anchor="middle">15</text>
+  <line x1="1080.0" y1="130" x2="1080.0" y2="470" stroke="#1e293b" stroke-width="1.5" stroke-dasharray="4 6"/>
+  <text x="1080.0" y="500" fill="#a9b6c9" font-size="16" text-anchor="middle">20</text>
+  <text x="1100.0" y="500" fill="#a9b6c9" font-size="16">%</text>
+  <text x="44" y="186" fill="#f8fafc" font-size="19" font-weight="700">Intel Meteor Lake (i915)</text>
+  <text x="44" y="210" fill="#a9b6c9" font-size="16">dual 3840x2160 @ 60, EGL CCS detile</text>
+  <text x="408" y="176" fill="#a9b6c9" font-size="16" text-anchor="end">library</text>
+  <rect x="420" y="158" width="528.0" height="30" rx="5" fill="#338ced"/>
+  <text x="960.0" y="180" fill="#f8fafc" font-size="16" font-weight="700">~16</text>
+  <text x="408" y="220" fill="#a9b6c9" font-size="16" text-anchor="end">helper</text>
+  <rect x="420" y="202" width="13.200000000000001" height="30" rx="5" fill="#e2b340"/>
+  <text x="445.2" y="224" fill="#f8fafc" font-size="16" font-weight="700">~0.4</text>
+  <text x="44" y="292" fill="#f8fafc" font-size="19" font-weight="700">Jetson Orin Nano</text>
+  <text x="44" y="316" fill="#a9b6c9" font-size="16">1920x1080, EGL detile</text>
+  <text x="408" y="282" fill="#a9b6c9" font-size="16" text-anchor="end">library</text>
+  <rect x="420" y="264" width="363.0" height="30" rx="5" fill="#338ced"/>
+  <text x="795.0" y="286" fill="#f8fafc" font-size="16" font-weight="700">~11</text>
+  <text x="408" y="326" fill="#a9b6c9" font-size="16" text-anchor="end">helper</text>
+  <rect x="420" y="308" width="13.200000000000001" height="30" rx="5" fill="#e2b340"/>
+  <text x="445.2" y="330" fill="#f8fafc" font-size="16" font-weight="700">~0.4</text>
+  <text x="44" y="398" fill="#f8fafc" font-size="19" font-weight="700">virtio-gpu VM</text>
+  <text x="44" y="422" fill="#a9b6c9" font-size="16">desktop, direct linear map</text>
+  <text x="408" y="388" fill="#a9b6c9" font-size="16" text-anchor="end">library</text>
+  <rect x="420" y="370" width="39.6" height="30" rx="5" fill="#338ced"/>
+  <text x="471.6" y="392" fill="#f8fafc" font-size="16" font-weight="700">~1.2</text>
+  <text x="408" y="432" fill="#a9b6c9" font-size="16" text-anchor="end">helper</text>
+  <rect x="420" y="414" width="23.099999999999998" height="30" rx="5" fill="#e2b340"/>
+  <text x="455.1" y="436" fill="#f8fafc" font-size="16" font-weight="700">~0.7</text>
+  <text x="44" y="536" fill="#7486a0" font-size="15">virtio went from ~14% on the old copy path (V2) to ~1.2% when V3 stopped copying frames over the socket.</text>
+</svg>
