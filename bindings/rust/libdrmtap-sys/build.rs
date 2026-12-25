@@ -51,7 +51,7 @@ fn main() {
     }
 
     // Feature-detect HDR metadata: old libdrm (e.g. Ubuntu 18.04) lacks
-    // `struct hdr_output_metadata` in drm_mode.h. drm_grab.c / drmtap-helper.c
+    // `struct hdr_output_metadata` in drm_mode.h. drm_kms.c / drmtap-helper.c
     // guard the HDR readout behind HAVE_HDR_METADATA so they still build there
     // (HDR is simply skipped when the struct is unavailable).
     let have_hdr = probe_hdr_metadata(&build, &drm_includes);

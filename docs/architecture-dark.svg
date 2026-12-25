@@ -67,10 +67,11 @@
 
   <rect class="mod" x="216" y="174" width="176" height="128" rx="10"/>
   <text class="t h" x="232" y="198">Grab</text>
-  <text class="t m xs mono" x="232" y="216">drm_grab.c, cursor.c</text>
-  <text class="t s" x="232" y="240">GetFB2 + PRIME export</text>
-  <text class="t s" x="232" y="258">layers, packets</text>
-  <text class="t s" x="232" y="276">cursor plane</text>
+  <text class="t m xs mono" x="232" y="216">drm_grab.c, drm_kms.c</text>
+  <text class="t m xs mono" x="232" y="230">drm_layers.c, cursor.c</text>
+  <text class="t s" x="232" y="250">GetFB2 + PRIME export</text>
+  <text class="t s" x="232" y="266">layers, packets</text>
+  <text class="t s" x="232" y="282">cursor plane</text>
 
   <rect class="mod" x="408" y="174" width="176" height="128" rx="10"/>
   <text class="t h" x="424" y="198">Convert</text>
