@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🔍 libdrmtap
+<img src="docs/banner.jpg" alt="libdrmtap" width="100%">
 
 **A zero-dependency C library for DRM/KMS framebuffer capture on Linux**
 
