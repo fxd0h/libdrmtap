@@ -120,7 +120,7 @@ def split(out):
     g.text(44, 172, "Privileged", WHITE, 19, bold=True); g.text(44, 196, "can read the scanout", DIM, 16)
     g.text(44, 312, "Unprivileged", WHITE, 19, bold=True); g.text(44, 336, "your encoder", DIM, 16)
     g.line(44, 238, 1156, 238)
-    g.box(270, 134, 300, 84, "yellow", "drmtap_grab_packet()", ["or drmtap_grab_desc()"])
+    g.box(270, 134, 300, 84, "yellow", "drmtap_grab_packet()", ["every lit plane, as fds"])
     g.box(640, 134, 260, 84, "gray", "send the packet", ["your socket, SCM_RIGHTS"])
     g.arrow("M 570 176 H 636", "yellow")
     g.box(270, 274, 300, 84, "purple", "drmtap_open_render()", ["EGL on a render node"])
@@ -144,7 +144,7 @@ def split(out):
             g.text(66, y, a, WHITE, 16, mono=a.startswith("drmtap"))
         g.text(470, y, b, DIM, 16)
         y += 32 if col or not a else 32
-    g.text(44, 676, "DRMTAP_NO_EGL=1 keeps every call from loading them. The README has the exact cases.", MUTED, 15)
+    g.text(44, 676, "drmtap_grab_desc() and drmtap_convert_dmabuf() split the same way for one plane. DRMTAP_NO_EGL=1 keeps every call from loading EGL.", MUTED, 15)
     g.save(f"{out}/split-capture.svg")
 
 

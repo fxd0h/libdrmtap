@@ -23,7 +23,7 @@
   <line x1="44" y1="238" x2="1156" y2="238" stroke="#1e293b" stroke-width="1.5"/>
   <rect x="270" y="134" width="300" height="84" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
   <text x="288" y="169.5" fill="#f8fafc" font-size="19" font-weight="700">drmtap_grab_packet()</text>
-  <text x="288" y="193.5" fill="#a9b6c9" font-size="16">or drmtap_grab_desc()</text>
+  <text x="288" y="193.5" fill="#a9b6c9" font-size="16">every lit plane, as fds</text>
   <rect x="640" y="134" width="260" height="84" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
   <text x="658" y="169.5" fill="#f8fafc" font-size="19" font-weight="700">send the packet</text>
   <text x="658" y="193.5" fill="#a9b6c9" font-size="16">your socket, SCM_RIGHTS</text>
@@ -60,5 +60,5 @@
   <rect x="44" y="623" width="10" height="20" rx="3" fill="#7486a0"/>
   <text x="66" y="638" fill="#f8fafc" font-size="16">any call with setuid, setgid or file caps</text>
   <text x="470" y="638" fill="#a9b6c9" font-size="16">never: the library refuses to load them</text>
-  <text x="44" y="676" fill="#7486a0" font-size="15">DRMTAP_NO_EGL=1 keeps every call from loading them. The README has the exact cases.</text>
+  <text x="44" y="676" fill="#7486a0" font-size="15">drmtap_grab_desc() and drmtap_convert_dmabuf() split the same way for one plane. DRMTAP_NO_EGL=1 keeps every call from loading EGL.</text>
 </svg>
