@@ -1,0 +1,82 @@
+<!-- SPDX-License-Identifier: MIT
+     Copyright (c) 2026 Mariano Abad <weimaraner@gmail.com> -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" width="1200" height="800" role="img" aria-labelledby="t d" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+  <title id="t">How libdrmtap is built</title>
+  <desc id="d">The kernel scanout is read either by your process or, without privileges, by drmtap-helper, which passes dma-buf fds back. The grab finds the framebuffer, its planes and HDR metadata. A packet goes to your program as fds without loading the GPU stack; pixels go through a linear map, EGL or the CPU detile to linear XRGB8888.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#0b101b"/><stop offset="100%" stop-color="#111827"/></linearGradient>
+    <marker id="a0" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#7486a0"/></marker>
+    <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#338ced"/></marker>
+    <marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#9887ef"/></marker>
+    <marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#e76624"/></marker>
+    <marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#00a888"/></marker>
+    <marker id="a5" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 10 5 L 0 9 z" fill="#e2b340"/></marker>
+  </defs>
+  <rect width="1200" height="800" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="798" rx="15" fill="none" stroke="#1e293b" stroke-width="2"/>
+  <text x="44" y="54" fill="#f8fafc" font-size="26" font-weight="700">How libdrmtap is built</text>
+  <text x="44" y="84" fill="#a9b6c9" font-size="17">It reads what the kernel scans out. No compositor, no portal, no prompt.</text>
+  <rect x="40" y="300" width="170" height="150" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="125.0" y="344.5" fill="#f8fafc" font-size="19" font-weight="700" text-anchor="middle">Screen</text>
+  <text x="125.0" y="368.5" fill="#a9b6c9" font-size="16" text-anchor="middle">kernel DRM/KMS</text>
+  <text x="125.0" y="392.5" fill="#a9b6c9" font-size="16" text-anchor="middle">scanout planes</text>
+  <text x="125.0" y="416.5" fill="#a9b6c9" font-size="16" text-anchor="middle">and cursor</text>
+  <rect x="250" y="116" width="300" height="520" rx="14" fill="#0d1424" stroke="#3b4d6b" stroke-width="2" stroke-dasharray="7 6"/>
+  <text x="270" y="146" fill="#a9b6c9" font-size="16" font-weight="700">ACCESS: ONE OF TWO</text>
+  <rect x="270" y="166" width="260" height="150" rx="10" fill="#13233d" stroke="#338ced" stroke-width="2"/>
+  <text x="288" y="210.5" fill="#f8fafc" font-size="19" font-weight="700">Direct</text>
+  <text x="288" y="234.5" fill="#a9b6c9" font-size="16">your process is root</text>
+  <text x="288" y="258.5" fill="#a9b6c9" font-size="16">or has cap_sys_admin</text>
+  <text x="288" y="282.5" fill="#a9b6c9" font-size="16">and reads it itself</text>
+  <rect x="270" y="340" width="260" height="274" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <text x="288" y="398.5" fill="#f8fafc" font-size="19" font-weight="700">drmtap-helper</text>
+  <text x="288" y="422.5" fill="#a9b6c9" font-size="16">a small binary with</text>
+  <text x="288" y="446.5" fill="#a9b6c9" font-size="16">cap_sys_admin that the</text>
+  <text x="288" y="470.5" fill="#a9b6c9" font-size="16">library starts for you</text>
+  <text x="288" y="494.5" fill="#a9b6c9" font-size="16"></text>
+  <text x="288" y="518.5" fill="#a9b6c9" font-size="16">sends dma-buf fds over</text>
+  <text x="288" y="542.5" fill="#a9b6c9" font-size="16">SCM_RIGHTS, or pixels</text>
+  <text x="288" y="566.5" fill="#a9b6c9" font-size="16">seccomp, caps dropped</text>
+  <path d="M 210 340 H 236 V 241 H 266" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a0)"/>
+  <path d="M 210 410 H 236 V 477 H 266" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a0)"/>
+  <rect x="590" y="300" width="200" height="150" rx="10" fill="#13233d" stroke="#338ced" stroke-width="2"/>
+  <text x="608" y="344.5" fill="#f8fafc" font-size="19" font-weight="700">Grab</text>
+  <text x="608" y="368.5" fill="#a9b6c9" font-size="16">GetFB2, PRIME export</text>
+  <text x="608" y="392.5" fill="#a9b6c9" font-size="16">planes, HDR metadata</text>
+  <text x="608" y="416.5" fill="#a9b6c9" font-size="16">cursor plane</text>
+  <path d="M 530 241 H 560 V 345 H 586" fill="none" stroke="#338ced" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a1)"/>
+  <path d="M 530 477 H 560 V 405 H 586" fill="none" stroke="#e2b340" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a5)"/>
+  <rect x="830" y="116" width="330" height="410" rx="14" fill="#0d1424" stroke="#3b4d6b" stroke-width="2" stroke-dasharray="7 6"/>
+  <text x="850" y="146" fill="#a9b6c9" font-size="16" font-weight="700">TO LINEAR PIXELS</text>
+  <rect x="850" y="166" width="290" height="84" rx="10" fill="#0d2a2b" stroke="#00a888" stroke-width="2"/>
+  <text x="868" y="201.5" fill="#f8fafc" font-size="19" font-weight="700">Linear map</text>
+  <text x="868" y="225.5" fill="#a9b6c9" font-size="16">a LINEAR plane is read as is</text>
+  <rect x="850" y="270" width="290" height="108" rx="10" fill="#211f3f" stroke="#9887ef" stroke-width="2"/>
+  <text x="868" y="305.5" fill="#f8fafc" font-size="19" font-weight="700">GPU (EGL)</text>
+  <text x="868" y="329.5" fill="#a9b6c9" font-size="16">tiled or compressed,</text>
+  <text x="868" y="353.5" fill="#a9b6c9" font-size="16">several planes, scaled</text>
+  <rect x="850" y="398" width="290" height="108" rx="10" fill="#2f1c17" stroke="#e76624" stroke-width="2"/>
+  <text x="868" y="433.5" fill="#f8fafc" font-size="19" font-weight="700">CPU detile</text>
+  <text x="868" y="457.5" fill="#a9b6c9" font-size="16">when EGL is not there</text>
+  <text x="868" y="481.5" fill="#a9b6c9" font-size="16">or not allowed</text>
+  <path d="M 790 340 H 812 V 208 H 846" fill="none" stroke="#00a888" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a4)"/>
+  <path d="M 790 360 H 846" fill="none" stroke="#9887ef" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a2)"/>
+  <path d="M 790 380 H 812 V 452 H 846" fill="none" stroke="#e76624" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a3)"/>
+  <rect x="560" y="556" width="260" height="84" rx="10" fill="#29241a" stroke="#e2b340" stroke-width="2"/>
+  <text x="578" y="591.5" fill="#f8fafc" font-size="19" font-weight="700">Packet</text>
+  <text x="578" y="615.5" fill="#a9b6c9" font-size="16">dma-buf fds + metadata</text>
+  <path d="M 690 450 V 552" fill="none" stroke="#e2b340" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a5)"/>
+  <text x="702" y="508" fill="#a9b6c9" font-size="16">no GPU stack</text>
+  <rect x="500" y="676" width="380" height="100" rx="10" fill="#172036" stroke="#7486a0" stroke-width="2"/>
+  <text x="518" y="707.5" fill="#f8fafc" font-size="19" font-weight="700">Your program</text>
+  <text x="518" y="731.5" fill="#a9b6c9" font-size="16">C: drmtap.h, Rust: libdrmtap</text>
+  <text x="518" y="755.5" fill="#a9b6c9" font-size="16">gets XRGB8888 or the fds</text>
+  <path d="M 690 640 V 672" fill="none" stroke="#e2b340" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a5)"/>
+  <path d="M 995 526 V 726 H 884" fill="none" stroke="#7486a0" stroke-width="2.4" stroke-linejoin="round" marker-end="url(#a0)"/>
+  <text x="1009" y="620" fill="#a9b6c9" font-size="16">linear XRGB8888</text>
+  <text x="1009" y="644" fill="#7486a0" font-size="15">HDR10 and HLG</text>
+  <text x="1009" y="666" fill="#7486a0" font-size="15">tone-mapped to SDR</text>
+  <text x="44" y="700" fill="#7486a0" font-size="15">drm_enumerate.c lists displays,</text>
+  <text x="44" y="722" fill="#7486a0" font-size="15">CRTCs, planes, connectors and</text>
+  <text x="44" y="744" fill="#7486a0" font-size="15">render nodes before a grab.</text>
+</svg>

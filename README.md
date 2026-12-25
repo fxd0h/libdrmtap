@@ -404,6 +404,8 @@ From the shell, `DRMTAP_SKIP_UNCHANGED=1 DRMTAP_DEBUG=1 ./build/stream` prints
 
 ## Performance
 
+<img src="docs/performance.svg" alt="Capture CPU as a share of one core: about 16 percent on Intel Meteor Lake at dual 4K, 11 on a Jetson Orin Nano at 1080p, 1.2 in a virtio-gpu VM; the helper under 1 percent" width="100%">
+
 CPU cost of the capture loop, measured as a share of one core (approximate; on
 Ubuntu 24.04). The library figure is the full grab + detile loop in the consuming
 process; the helper figure is the privileged `drmtap-helper` process.
@@ -441,10 +443,9 @@ Every existing project is either a complete application, a plugin, or PipeWire-b
 
 ## Architecture
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/architecture-dark.svg">
-  <img src="docs/architecture-light.svg" alt="libdrmtap architecture: the application calls drmtap.h; the library enumerates, grabs and converts; EGL is loaded only when a call needs it; the privilege helper passes dma-buf fds; split capture exports in a privileged process and converts in an unprivileged one" width="900">
-</picture>
+<img src="docs/architecture.svg" alt="How libdrmtap is built: the kernel scanout is read by your process or by drmtap-helper, the grab finds the framebuffer and its planes, and a packet of dma-buf fds or linear XRGB8888 pixels from a linear map, EGL or the CPU detile reaches your program" width="100%">
+
+<img src="docs/split-capture.svg" alt="Split capture: a privileged process exports a packet without loading the GPU stack, an unprivileged one converts it with EGL; and which calls load libEGL" width="100%">
 
 ### Which calls load the GPU stack
 
