@@ -44,6 +44,18 @@ could not reach 0.5.0 - so the shared line only actually holds from 0.5.1.
   small for the EGL detile now names the size EGL needs, `width * height * 4`, and not the
   larger one of the CPU path.
 
+### Fixed: SIGSEGV in the EGL import with software rendering in Mesa before 23.1
+
+- Without a hardware driver for the card (a virtio-gpu without 3D, for example) Mesa renders with
+  `kms_swrast`. Before 23.1 it ran this driver on the render node, where the kernel refuses
+  `DRM_IOCTL_MODE_MAP_DUMB`, and llvmpipe sampled a buffer that was never mapped.
+  `drmtap_convert_dmabuf()` and `drmtap_convert_packet()` died in `kms_swrast_dri.so`.
+- `egl_init()` now refuses llvmpipe and softpipe of these versions with `-ENOTSUP`, and
+  `drmtap_gpu_egl_available()` answers 0 for the device afterwards, so the CPU path is used.
+  A virgl guest on a host that renders in software keeps EGL.
+- Measured on Debian 12 (Mesa 22.3.6, virtio-gpu, GNOME 43): RustDesk 1.5.5 crashed in every
+  session at the greeter and on the desktop, and captures both with only this library swapped.
+
 ## [0.6.5] - 2026-12-18
 The 8-bit orders other than `XRGB8888`/`ARGB8888` now come out of `drmtap_grab_mapped()` as
 `XRGB8888`, like the 10-bit, 16-bit and FP16 scanouts already did.
