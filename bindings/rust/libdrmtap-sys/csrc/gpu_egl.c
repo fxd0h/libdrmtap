@@ -846,6 +846,46 @@ static EGLDisplay egl_display_for_ctx(const drmtap_ctx *ctx) {
     return display;
 }
 
+/* Before 23.1, Mesa runs its software driver kms_swrast on the render node, where
+ * the kernel refuses DRM_IOCTL_MODE_MAP_DUMB. llvmpipe then samples a buffer that
+ * was never mapped, and the process dies with SIGSEGV. */
+static int software_mesa_crashes(const char *gl_version) {
+    const char *renderer = (const char *)glGetString(GL_RENDERER);
+    const char *mesa = gl_version ? strstr(gl_version, "Mesa ") : NULL;
+    int version[2] = { 0, 0 };
+    /* Not a guest whose host renders in software: "virgl (LLVMPIPE ...)". */
+    if (!renderer || !mesa || (strncmp(renderer, "llvmpipe", 8) != 0 &&
+                               strncmp(renderer, "softpipe", 8) != 0)) {
+        return 0;
+    }
+    /* No sscanf(): built with the headers of glibc 2.38 it needs that glibc. */
+    mesa += strlen("Mesa ");
+    for (int i = 0; i < 2; i++, mesa++) {
+        if (*mesa < '0' || *mesa > '9') {
+            return 0;
+        }
+        for (; *mesa >= '0' && *mesa <= '9' && version[i] < 1000; mesa++) {
+            version[i] = version[i] * 10 + (*mesa - '0');
+        }
+        if (i == 0 && *mesa != '.') {
+            return 0;
+        }
+    }
+    return version[0] < 23 || (version[0] == 23 && version[1] < 1);
+}
+
+/* Make drmtap_gpu_egl_available() answer 0 for the device of @ctx. */
+static void drop_egl_display_for_ctx(const drmtap_ctx *ctx) {
+    pthread_mutex_lock(&g_egl_display_lock);
+    for (int i = 0; i < g_egl_display_count && i < DRMTAP_EGL_DISPLAY_SLOTS; i++) {
+        if (strcmp(g_egl_displays[i].device_path, ctx->device_path) == 0) {
+            g_egl_displays[i].display = EGL_NO_DISPLAY;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_egl_display_lock);
+}
+
 /* ========================================================================= */
 /* EGL state management                                                      */
 /* ========================================================================= */
@@ -940,6 +980,16 @@ static int egl_init(drmtap_ctx *ctx, egl_state_t *state) {
         if (es && es[10] >= '3' && es[10] <= '9') {
             state->gles_es3 = 1;
         }
+    }
+
+    if (software_mesa_crashes(gl_ver)) {
+        drmtap_debug_log(ctx, "egl: %s renders in software and cannot map the "
+                         "buffer, using the CPU path", gl_ver);
+        eglMakeCurrent(state->display, EGL_NO_SURFACE, EGL_NO_SURFACE,
+                       EGL_NO_CONTEXT);
+        eglDestroyContext(state->display, state->context);
+        drop_egl_display_for_ctx(ctx);
+        return -ENOTSUP;
     }
 
     /* Create shader program */
