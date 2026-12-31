@@ -445,6 +445,17 @@ test('capture', test_capture, suite: 'integration',
     is_parallel: false,
 )
 
+# A software Mesa refusal must hold for a device path past the EGL display table.
+test_eglrefuse = executable('test_eglrefuse',
+    'tests/test_eglrefuse.c',
+    dependencies: [libdrmtap_test_dep, libdrm_dep],
+    include_directories: lib_include,
+)
+test('eglrefuse', test_eglrefuse, suite: 'integration',
+    env: integration_env,
+    is_parallel: false,
+)
+
 # ============================================================================
 # Examples
 # ============================================================================

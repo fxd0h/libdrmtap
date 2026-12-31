@@ -17,6 +17,9 @@ could not reach 0.5.0 - so the shared line only actually holds from 0.5.1.
 - `egl_init()` now refuses llvmpipe and softpipe of these versions with `-ENOTSUP`, and
   `drmtap_gpu_egl_available()` answers 0 for the device afterwards, so the CPU path is used.
   A virgl guest on a host that renders in software keeps EGL.
+- The refusal is also kept per context, so it holds for a fifth device path in one process,
+  which the per-device display table (four entries) does not remember. Before, EGL stayed
+  reported as available there, and layers without a modifier were not composed on the CPU.
 - Measured on Debian 12 (Mesa 22.3.6, virtio-gpu, GNOME 43): RustDesk 1.5.5 crashed in every
   session at the greeter and on the desktop, and captures both with only this library swapped.
 

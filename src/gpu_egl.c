@@ -891,6 +891,9 @@ static void drop_egl_display_for_ctx(const drmtap_ctx *ctx) {
 /* ========================================================================= */
 
 static int egl_init(drmtap_ctx *ctx, egl_state_t *state) {
+    if (ctx->egl_refused) {
+        return -ENOTSUP;
+    }
     int procs = load_egl_procs();
     if (procs < 0) {
         drmtap_set_error(ctx, "%s", procs == -1
@@ -989,6 +992,7 @@ static int egl_init(drmtap_ctx *ctx, egl_state_t *state) {
                        EGL_NO_CONTEXT);
         eglDestroyContext(state->display, state->context);
         drop_egl_display_for_ctx(ctx);
+        ctx->egl_refused = 1;
         return -ENOTSUP;
     }
 
@@ -1457,6 +1461,9 @@ int drmtap_gpu_egl_available(drmtap_ctx *ctx) {
      * untrusted-descriptor handling that lives on the CPU side). */
     const char *no_egl = secure_getenv("DRMTAP_NO_EGL");
     if (no_egl && no_egl[0] == '1') {
+        return 0;
+    }
+    if (ctx && ctx->egl_refused) {
         return 0;
     }
     /* EGL availability is a static property of the GPU, but this is called on
