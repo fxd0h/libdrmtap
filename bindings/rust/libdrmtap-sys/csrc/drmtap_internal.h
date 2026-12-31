@@ -134,6 +134,11 @@ struct drmtap_ctx {
      * retrying the mmap on every frame only buys a failing syscall. Also makes
      * the per-frame "miss" honest in the log: nothing was ever cached to hit. */
     int      fast_no_cpu_map;
+    /* 1 = egl_init() refused this device (software Mesa before 23.1, see
+     * software_mesa_crashes). Sticky per context: the per-device display table
+     * forgets it past DRMTAP_EGL_DISPLAY_SLOTS paths, and the answer must hold
+     * there too, or the CPU compose plan keeps waiting for an EGL that never comes. */
+    int      egl_refused;
 
     /* Set once drmtap_grab_mapped_fast has established that this process cannot
      * export the scanout itself (drmModeGetFB2 returns handles[0]==0 without
