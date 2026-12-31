@@ -79,11 +79,9 @@ int main(void) {
     int before[PATHS], after[PATHS], ret[PATHS];
     for (int k = 0; k < PATHS; k++) {
         /* "/dev/dri/card0", "/dev/dri/./card0", "/dev/dri/././card0", ... */
-        int n = snprintf(paths[k], sizeof(paths[k]), "%.*s", (int)(name - dev), dev);
-        for (int i = 0; i < k; i++) {
-            n += snprintf(paths[k] + n, sizeof(paths[k]) - (size_t)n, "./");
-        }
-        snprintf(paths[k] + n, sizeof(paths[k]) - (size_t)n, "%s", name);
+        static const char dots[] = "./././././";
+        snprintf(paths[k], sizeof(paths[k]), "%.*s%.*s%s", (int)(name - dev), dev, 2 * k,
+                 dots, name);
         cfg.device_path = paths[k];
         conv[k] = drmtap_open(&cfg);
         TEST_ASSERT(conv[k] != NULL);
