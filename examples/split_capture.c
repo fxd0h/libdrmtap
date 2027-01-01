@@ -19,7 +19,8 @@
  *
  * Where EGL is unavailable, or refused because a Mesa before 23.1 renders in
  * software (since 0.6.6), the converter reads the buffer on the CPU instead: linear
- * scanouts and the plain Intel tilings convert, a compressed one fails.
+ * scanouts in the formats the CPU converts and the plain Intel tilings convert, a
+ * compressed one or RGB565 fails.
  *
  * This exercises the real cross-process path: drmtap_grab_desc() (which,
  * unlike drmtap_grab(), captures the CCS aux planes + HDR state a compressed
