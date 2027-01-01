@@ -993,6 +993,7 @@ static int egl_init(drmtap_ctx *ctx, egl_state_t *state) {
         eglDestroyContext(state->display, state->context);
         drop_egl_display_for_ctx(ctx);
         ctx->egl_refused = 1;
+        state->hash.es3 = 0; /* no context: drmtap_gpu_egl_skip_active() must say so */
         return -ENOTSUP;
     }
 

@@ -44,6 +44,10 @@ could not reach 0.5.0 - so the shared line only actually holds from 0.5.1.
   small for the EGL detile now names the size EGL needs, `width * height * 4`, and not the
   larger one of the CPU path.
 
+## [0.6.6] - 2027-01-01
+A Mesa before 23.1 that renders in software no longer crashes the EGL import: the CPU path
+is used. Only this fix on top of 0.6.5.
+
 ### Fixed: SIGSEGV in the EGL import with software rendering in Mesa before 23.1
 
 - Without a hardware driver for the card (a virtio-gpu without 3D, for example) Mesa renders with
@@ -1674,6 +1678,7 @@ entry point is additive and would not on its own have justified more than a patc
 - amdgpu EGL detile fix, privileged-helper hardening, and a batch of full-audit
   fixes.
 
+[0.6.6]: https://github.com/fxd0h/libdrmtap/releases/tag/v0.6.6
 [0.6.5]: https://github.com/fxd0h/libdrmtap/releases/tag/v0.6.5
 [0.6.4]: https://github.com/fxd0h/libdrmtap/releases/tag/v0.6.4
 [0.6.3]: https://github.com/fxd0h/libdrmtap/releases/tag/v0.6.3
