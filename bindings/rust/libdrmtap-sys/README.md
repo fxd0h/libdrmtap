@@ -21,7 +21,9 @@ libdrmtap captures screen contents at the kernel level using DRM/KMS APIs. Unlik
 > Wayland), and `virtio_gpu` (QEMU/Parallels VMs). 0.6.2 was measured on all four
 > before release (HLG and `P010` with synthetic buffers only). 0.6.4 on Meteor Lake: one
 > `drmtap_grab_mapped()` of a linear scanout maps no libEGL (10 mappings with 0.6.3). 0.6.5 in a
-> KWin 6 VM on `bochs` (`BX24`) and `vkms` (`AB24`): the same pixels as the qemu screendump.
+> KWin 6 VM on `bochs` (`BX24`) and `vkms` (`AB24`): the same pixels as the qemu screendump. 0.6.6 in a
+> Debian 12 VM (Mesa 22.3.6, `virtio_gpu` without 3D): the CPU path where the EGL import crashed,
+> also under RustDesk 1.5.5 at the login screen.
 >
 > **Confirmed by outside testers, on their hardware:** AMD RX Vega 64 (gfx9, X11)
 > by GK-Gaming, and Intel Raptor Lake with a hybrid NVIDIA GPU (Ubuntu 26.04,
@@ -51,7 +53,9 @@ libdrmtap captures screen contents at the kernel level using DRM/KMS APIs. Unlik
   the headers are a build requirement and those two shared libraries are a
   RUNTIME requirement on the target (`libegl1` and `libgles2` on Debian/Ubuntu).
   Without them the EGL detile is unavailable and only the CPU paths remain,
-  which do not cover every scanout. Since 0.5.10 the library
+  which do not cover every scanout. The same happens, since 0.6.6, where
+  Mesa before 23.1 renders in software (no GL driver for the card): EGL is refused there
+  because that Mesa crashes in the import. Since 0.5.10 the library
   never loads them in a setuid, setgid or file-capability process, so there the
   EGL detile is unavailable too: grab through the helper from an unprivileged
   process instead.
