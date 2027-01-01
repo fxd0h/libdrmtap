@@ -18,6 +18,9 @@
  * and calls drmtap_convert_packet(), which composes
  * the planes into one CRTC-sized XRGB8888 frame on its render node (a single
  * plane that is the screen comes back as its buffer, XRGB8888 or ARGB8888).
+ * Where EGL is unavailable, or refused because a Mesa before 23.1 renders in
+ * software (since 0.6.6), it composes on the CPU, which reads only the planes the
+ * CPU can read.
  * The converter's drmtap_open_render(NULL) auto-selects that render node; on a
  * multi-GPU host pass the exporting device's node instead (drmtap_render_node()
  * on the capture context names it). DRM_DEVICE below picks the exporter's card only,

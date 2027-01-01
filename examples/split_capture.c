@@ -17,6 +17,10 @@
  * `--server`) imports the fd on a render node and detiles it to linear RGBA.
  * Neither the GPU stack nor a KMS master ever loads into the exporter.
  *
+ * Where EGL is unavailable, or refused because a Mesa before 23.1 renders in
+ * software (since 0.6.6), the converter reads the buffer on the CPU instead: linear
+ * scanouts and the plain Intel tilings convert, a compressed one fails.
+ *
  * This exercises the real cross-process path: drmtap_grab_desc() (which,
  * unlike drmtap_grab(), captures the CCS aux planes + HDR state a compressed
  * scanout needs) -> SCM_RIGHTS -> drmtap_open_render() + drmtap_convert_dmabuf().

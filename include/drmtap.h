@@ -31,7 +31,7 @@ extern "C" {
  * site. */
 #define DRMTAP_VERSION_MAJOR 0
 #define DRMTAP_VERSION_MINOR 6
-#define DRMTAP_VERSION_PATCH 5
+#define DRMTAP_VERSION_PATCH 6
 
 /**
  * @brief Get the library version as a packed integer.
@@ -641,8 +641,9 @@ const char *drmtap_render_node(drmtap_ctx *ctx);
  * the buffer:
  *   - the GPU (EGL) path normalizes every input to XRGB8888, stride width*4,
  *     modifier LINEAR;
- *   - the CPU fallback (used when no EGL backend is available or the EGL
- *     conversion fails) also
+ *   - the CPU fallback (used when no EGL backend is available, when EGL is
+ *     refused because a Mesa before 23.1 renders in software (since 0.6.6),
+ *     or when the EGL conversion fails) also
  *     returns LINEAR width*4 pixels, XRGB8888 or ARGB8888 (since 0.6.5 it
  *     reorders XBGR8888, BGRX8888 and the other 8-bit orders too).
  * A well-behaved caller reads frame->format/->stride rather than assuming a
